@@ -3,7 +3,7 @@
 import unittest
 from pathlib import Path
 
-from devcompare import without_allowed_additions
+from devcompare import classify_dump
 
 KEY = "src/marker/marker"
 DATA = Path(__file__).resolve().parent / "testdata"
@@ -14,13 +14,19 @@ SPLIT_CONST = "CONST marker Split min$fun(min$bool,min$bool)"
 
 
 def differs(la, lb, key=KEY):
-    return la != without_allowed_additions(key, la, lb)
+    return classify_dump(key, la, lb) == "differing"
 
 
 class AllowedAdditions(unittest.TestCase):
     def test_real_split_and_excludex_additions_are_allowed(self):
         self.assertEqual(len(B) - len(A), 6)
-        self.assertFalse(differs(A, B))
+        self.assertEqual(classify_dump(KEY, A, B), "allowed")
+
+    def test_identical_dumps_are_same(self):
+        self.assertEqual(classify_dump(KEY, A, list(A)), "same")
+
+    def test_duplicated_allowed_line_differs(self):
+        self.assertTrue(differs(A, B + [SPLIT_CONST]))
 
     def test_another_addition_differs(self):
         self.assertTrue(differs(A, B + ["CONST marker Other min$bool"]))

@@ -49,6 +49,7 @@ import statistics
 import subprocess
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -62,8 +63,8 @@ SRC_SEQUENCE = """#include sequences/kernel
 
 # Dump lines B may add to a theory A already has: HOL PR #2236 adds the
 # simplifier markers Split and ExcludeX (constants, definitions and their
-# userdef records).  Matched exactly and only when absent from A, so any
-# other change to the theory, these entries included, still counts.
+# userdef records).  Matched exactly, once each and only when absent from A,
+# so any other change to the theory, these entries included, still counts.
 ALLOWED_ADDITIONS = {
     "src/marker/marker": frozenset([
         "CONST marker ExcludeX min$fun('a,min$bool)",
@@ -184,10 +185,20 @@ def theory_files(root):
     return out
 
 
-def without_allowed_additions(key, la, lb):
-    """B's dump lines lb, less the allowed additions for key absent from A."""
-    allowed = ALLOWED_ADDITIONS.get(key, frozenset()) - set(la)
-    return [l for l in lb if l not in allowed]
+def classify_dump(key, la, lb):
+    """Compare theory key's dump lines on A (la) and B (lb): "same",
+    "allowed" (B only adds ALLOWED_ADDITIONS lines A lacks, each once) or
+    "differing"."""
+    if la == lb:
+        return "same"
+    extra = Counter(ALLOWED_ADDITIONS.get(key, ())) - Counter(la)
+    rest = []
+    for l in lb:
+        if extra[l]:
+            extra[l] -= 1
+        else:
+            rest.append(l)
+    return "allowed" if rest == la else "differing"
 
 
 def dump_theories(clone, entries, outdir, parallel, batch=40):
@@ -429,16 +440,13 @@ def compare_behaviour(clones, report, logs, args):
         la, lb = dumps["A"][k], dumps["B"][k]
         if any(l.startswith("FAILED") for l in la + lb):
             failures.append(k)
-        if la != lb:
+        kind = classify_dump(k, la, lb)
+        if kind != "same":
             ddir.mkdir(exist_ok=True)
             (ddir / (k.replace("/", "__") + ".diff")).write_text(
                 udiff(la, lb, f"A/{k}", f"B/{k}"))
-        if la != without_allowed_additions(k, la, lb):
-            differing.append(k)
-        elif la != lb:
-            allowed.append(k)
-        else:
-            dat_only.append(k)
+        {"differing": differing, "allowed": allowed,
+         "same": dat_only}[kind].append(k)
     log(f"  theorem-level: {len(differing)} differing, {len(allowed)} "
         f"differing only by allowed additions, {len(dat_only)} "
         f"identical (theory file differs only outside the dump), "

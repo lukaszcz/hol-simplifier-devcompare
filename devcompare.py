@@ -18,7 +18,8 @@ Round 1 is also compared for behaviour:
     byte-identical (modulo embedded parent hashes) are loaded on both sides
     and dumped structurally (parents, types, constants, axioms,
     definitions, theorems with hypotheses and oracle/axiom tags, and
-    ThmSetData exports such as [simp]), then diffed;
+    ThmSetData exports such as [simp]), then diffed; lines listed in
+    ALLOWED_ADDITIONS that only B has do not count as a difference;
   * an API corpus (corpus.sml) of ordinary simplifier, tactic and
     decision-procedure calls whose results -- theorems, residual goals,
     exception messages, trace output -- are printed and diffed.  A is run
@@ -58,6 +59,37 @@ SRC_SEQUENCE = """#include sequences/kernel
 #include sequences/more-theories
 #include sequences/large-theories
 """
+
+# Dump lines B may add to a theory A already has: HOL PR #2236 adds the
+# simplifier markers Split and ExcludeX (constants, definitions and their
+# userdef records).  Matched exactly and only when absent from A, so any
+# other change to the theory, these entries included, still counts.
+ALLOWED_ADDITIONS = {
+    "src/marker/marker": frozenset([
+        "CONST marker ExcludeX min$fun('a,min$bool)",
+        'CONST marker Split min$fun(min$bool,min$bool)',
+        'THM marker definition ExcludeX_def tags[DISK_THM;] hyps[] |-'
+        " A(C(bool$!:min$fun(min$fun('a,min$bool),min$bool))"
+        " L(V(x:'a).A(A(C(min$=:min$fun(min$bool,min$fun(min$bool,min$bool)))"
+        " A(C(marker$ExcludeX:min$fun('a,min$bool)) V(x:'a)))"
+        ' C(bool$T:min$bool))))',
+        'THM marker definition Split_def tags[DISK_THM;] hyps[] |-'
+        ' A(C(bool$!:min$fun(min$fun(min$bool,min$bool),min$bool))'
+        ' L(V(x:min$bool).A(A(C(min$=:min$fun(min$bool,min$fun(min$bool,min$bool)))'
+        ' A(C(marker$Split:min$fun(min$bool,min$bool)) V(x:min$bool)))'
+        ' V(x:min$bool))))',
+        'SET marker userdef ADD marker.Split_def tags[DISK_THM;] hyps[] |-'
+        ' A(C(bool$!:min$fun(min$fun(min$bool,min$bool),min$bool))'
+        ' L(V(x:min$bool).A(A(C(min$=:min$fun(min$bool,min$fun(min$bool,min$bool)))'
+        ' A(C(marker$Split:min$fun(min$bool,min$bool)) V(x:min$bool)))'
+        ' V(x:min$bool))))',
+        'SET marker userdef ADD marker.ExcludeX_def tags[DISK_THM;] hyps[]'
+        " |- A(C(bool$!:min$fun(min$fun('a,min$bool),min$bool))"
+        " L(V(x:'a).A(A(C(min$=:min$fun(min$bool,min$fun(min$bool,min$bool)))"
+        " A(C(marker$ExcludeX:min$fun('a,min$bool)) V(x:'a)))"
+        ' C(bool$T:min$bool))))',
+    ]),
+}
 
 
 class HarnessError(Exception):
@@ -150,6 +182,12 @@ def theory_files(root):
         out[key] = (str(srcdir), thy, hashlib.sha256(data).hexdigest(),
                     hashlib.sha256(HASH_RE.sub(b'"H"', data)).hexdigest())
     return out
+
+
+def without_allowed_additions(key, la, lb):
+    """B's dump lines lb, less the allowed additions for key absent from A."""
+    allowed = ALLOWED_ADDITIONS.get(key, frozenset()) - set(la)
+    return [l for l in lb if l not in allowed]
 
 
 def dump_theories(clone, entries, outdir, parallel, batch=40):
@@ -385,20 +423,24 @@ def compare_behaviour(clones, report, logs, args):
         entries = [(k, tf[s][k][0], tf[s][k][1]) for k in to_dump]
         dumps[s] = dump_theories(clones[s], entries, logs / f"dump-{s}",
                                  max(1, args.jobs))
-    differing, dat_only, failures = [], [], []
+    differing, allowed, dat_only, failures = [], [], [], []
     ddir = report / "theory-diffs"
     for k in to_dump:
         la, lb = dumps["A"][k], dumps["B"][k]
         if any(l.startswith("FAILED") for l in la + lb):
             failures.append(k)
         if la != lb:
-            differing.append(k)
             ddir.mkdir(exist_ok=True)
             (ddir / (k.replace("/", "__") + ".diff")).write_text(
                 udiff(la, lb, f"A/{k}", f"B/{k}"))
+        if la != without_allowed_additions(k, la, lb):
+            differing.append(k)
+        elif la != lb:
+            allowed.append(k)
         else:
             dat_only.append(k)
-    log(f"  theorem-level: {len(differing)} differing, {len(dat_only)} "
+    log(f"  theorem-level: {len(differing)} differing, {len(allowed)} "
+        f"differing only by allowed additions, {len(dat_only)} "
         f"identical (theory file differs only outside the dump), "
         f"{len(failures)} dump failures")
 
@@ -429,6 +471,7 @@ def compare_behaviour(clones, report, logs, args):
                          "identical_modulo_parent_hashes":
                              len(modulo_parents),
                          "dumped": len(to_dump), "differing": differing,
+                         "allowed_additions_only": allowed,
                          "dat_only_differences": dat_only,
                          "dump_failures": failures,
                          "only_A": only_a, "only_B": only_b},
@@ -468,6 +511,10 @@ def write_report(report, s, timing, args):
           f"- **differing at theorem level: {len(th['differing'])}**"]
     L += [f"  - `{k}` (theory-diffs/{k.replace('/', '__')}.diff)"
           for k in th["differing"]]
+    L += [f"- differing only by allowed additions (ALLOWED_ADDITIONS): "
+          f"{len(th['allowed_additions_only'])}"]
+    L += [f"  - `{k}` (theory-diffs/{k.replace('/', '__')}.diff)"
+          for k in th["allowed_additions_only"]]
     L += [f"- theory file differs but dump identical: "
           f"{len(th['dat_only_differences'])}"]
     L += [f"  - `{k}`" for k in th["dat_only_differences"]]

@@ -14,9 +14,11 @@ Out-of-tree validation aid (never committed).  Usage, from a worktree:
 - Round 1 compares behaviour: theories built on each side; theory files
   that differ (modulo embedded parent hashes) are loaded and dumped
   structurally with `dump.sml` (theorems, hyps, tags, constants, types,
-  parents, ThmSetData exports) and diffed; `corpus.sml` (ordinary simp/
-  tactic/decision-procedure calls) is run on both sides and diffed, with
-  A run twice to exclude nondeterministic output.
+  parents, ThmSetData exports) and diffed, ignoring B-only lines listed in
+  `ALLOWED_ADDITIONS` (#2236's `marker` constants `Split` and `ExcludeX`);
+  `corpus.sml` (ordinary simp/tactic/decision-procedure calls) is run on
+  both sides and diffed, with A run twice to exclude nondeterministic
+  output.
 - Performance: per-target child CPU seconds from Holmake's
   `.hol/build-logs/target-times`, all rounds.  Defaults: a target
   regresses at > 3% and >= 1s with full A/B separation; the whole build at

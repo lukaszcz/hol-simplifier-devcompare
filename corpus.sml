@@ -2,14 +2,8 @@
    Every case prints its full outcome -- theorem (structural form and
    pretty form), residual subgoals, or the exception message -- so the
    two sides' outputs can be diffed line by line.  Run after dump.sml,
-   whose structural printers it reuses. *)
-open HolKernel Parse boolLib bossLib;
-val _ = List.app load ["intLib", "realLib", "pred_setLib", "pairLib",
-                       "intSimps", "realSimps", "listSimps", "numSimps"];
-(* Unannotated numerals and arithmetic stay at :num; int/real cases
-   annotate their types. *)
-val _ = (intLib.deprecate_int (); realLib.deprecate_real ();
-         numLib.prefer_num ());
+   whose structural printers it reuses, and corpus-inputs.sml, which
+   defines the terms and goals. *)
 
 fun one_line s = String.translate (fn #"\n" => "\\n" | c => str c) s
 fun emit lbl s = print ("CASE " ^ lbl ^ " => " ^ one_line s ^ "\n")
@@ -37,59 +31,6 @@ fun opt NONE = "-" | opt (SOME s) = s
 (* ---------------------------------------------------------------------
    Conversions over a term corpus, per simpset
    --------------------------------------------------------------------- *)
-val terms = [
-  ("and_t", ``p /\ T /\ (q \/ F)``),
-  ("beta", ``(\x. x + 1) 3``),
-  ("cond_same", ``if p then q else (q:bool)``),
-  ("unwind_all", ``!x. x = 3 ==> P (x:num)``),
-  ("unwind_ex", ``?x. x = a /\ P (x:num)``),
-  ("let", ``(let x = 3 in x + y) = (z:num)``),
-  ("negneg", ``~~p ==> (p = T)``),
-  ("eqsym", ``((a:num) = b) = (b = a)``),
-  ("unchanged", ``P (x:num) : bool``),
-  ("pairs", ``FST (x, y) + SND (a, b:num) = (c:num)``),
-  ("uncurry", ``(\(x,y). x + y) (1,2:num)``),
-  ("suc_eq", ``SUC n = SUC m``),
-  ("opt_case", ``(case SOME x of NONE => 0 | SOME y => y + 1) = (z:num)``),
-  ("combin", ``I (K a b) = (c:num)``),
-  ("arith_lt", ``x + 2 < 5 /\ 0 < x``),
-  ("arith_lin", ``2 * x + 3 * x = 5 * x``),
-  ("arith_sub", ``x - y + y = (x:num)``),
-  ("numeral", ``SUC (SUC 0) + n``),
-  ("divmod", ``10 DIV 3 + 10 MOD 3``),
-  ("lt_le", ``(x:num) < y ==> x <= y``),
-  ("minmax", ``MIN x y <= MAX x (y:num)``),
-  ("length", ``LENGTH [a;b;c] + LENGTH (l ++ [x:num])``),
-  ("map_nil", ``MAP f (x::xs) = ([]:num list)``),
-  ("el", ``EL 1 [a;b;c:num]``),
-  ("reverse", ``REVERSE [1;2;3]``),
-  ("mem", ``MEM (x:num) [a;b]``),
-  ("filter", ``FILTER P [] ++ (l:num list)``),
-  ("in_set", ``(x:num) IN {a;b}``),
-  ("card", ``CARD {1;2;3}``),
-  ("pair_eq", ``((x:num),(y:num)) = (a,b)``),
-  ("some_none", ``SOME (x:num) = NONE``),
-  ("nil_cons", ``[] = (h:num)::t``),
-  ("list_case", ``(case 3::t of [] => 0 | h::t => h) = (z:num)``),
-  ("union", ``(x:num) IN {1;2} UNION s``),
-  ("int_arith", ``(3:int) * -2 + 1``),
-  ("int_lt", ``(x:int) + 1 > x``),
-  ("real_arith", ``(2:real) * 3 + 1``),
-  ("real_lt", ``(x:real) < y ==> x + 1 < y + 1``),
-  ("conj_ctx", ``(x = 3) /\ P (x:num)``),
-  ("dnf", ``(a \/ b) /\ c``),
-  ("cond_elim", ``P (if b then x else (y:num)) : bool``),
-  ("let_c", ``LET (\x. x + 1) (2:num)``),
-  ("eta", ``(\x. f x) = (g:num->num)``),
-  ("o_i", ``(f o g) x = I (y:num)``),
-  ("reduce", ``3 + 4 * 2``),
-  ("mod_add", ``(x + 10) MOD 5``),
-  ("list_eq", ``[a;b] = [c;d:num]``),
-  ("ac_num", ``c + (b + a) = (a:num)``),
-  ("ac_conj", ``c /\ (b /\ a) /\ c``),
-  ("exists_or", ``?x. P x \/ Q (x:num)``),
-  ("forall_and", ``!x. P x /\ Q (x:num)``),
-  ("imp_ctx", ``(x = 0) ==> (x + y = (y:num))``)]
 
 val ssets = [
   ("pure", pureSimps.pure_ss), ("bool", bool_ss), ("std", std_ss),
@@ -151,17 +92,6 @@ val _ = rule "SIMP_RULE/unchanged" (SIMP_RULE bool_ss []) (ASSUME ``p:bool``)
 (* ---------------------------------------------------------------------
    Tactics over a goal corpus
    --------------------------------------------------------------------- *)
-val goals : (string * goal) list = [
-  ("subst", ([``x = 3``, ``P (x:num) : bool``], ``P 3 /\ x + 1 = 4``)),
-  ("nil", ([``l = [] : num list``], ``LENGTH l + 1 = 1``)),
-  ("small", ([], ``!x. x < 2 ==> (x = 0 \/ x = 1)``)),
-  ("mp", ([``a ==> b``, ``a:bool``], ``b /\ c``)),
-  ("chain", ([``f x = (y:num)``, ``y = 2``], ``f x + 1 = 3``)),
-  ("case", ([], ``(case (l:num list) of [] => 0 | h::t => h) = 0``)),
-  ("ifsplit", ([], ``if x < 5 then x < 10 else 5 <= (x:num)``)),
-  ("asm_rev", ([``x = y + 1``, ``y = (2:num)``], ``x = 3``)),
-  ("contra", ([``SOME (x:num) = NONE``], ``F``)),
-  ("set", ([], ``(x:num) IN {1;2} ==> x < 3``))]
 
 val gcfg = {strip=true,elimvars=false,droptrues=false,oldestfirst=true}
 val tactics : (string * tactic) list = [

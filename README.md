@@ -117,5 +117,10 @@ goals took 140.2 ms per process on A and 151.9 ms on B (medians over
 pairs), every pair saw B slower, and the median slowdown, 8.3%, is above
 the 3% workload threshold: flagged, then rerun to confirm.
 
-A run builds both sides (about 4000 CPU-s each for src/), then runs the
-benchmark in 10 processes, plus 20 more if anything is flagged.
+The suite has about 1,200 cases.  One benchmark process takes about 95 CPU
+seconds, most of it loading and batching; the calls themselves sum to
+about 1.4 s per call round on develop, half of it in the 36 `heavy/gs`
+and `heavy/gvs` calls (rewriting and matching under many assumptions,
+not a decision procedure).  A run builds both sides (about 4000 CPU-s
+each for src/), then runs the benchmark in 10 processes, plus 20 more,
+restricted to the flagged cases, if anything is flagged.

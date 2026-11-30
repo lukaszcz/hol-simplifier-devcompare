@@ -1,31 +1,121 @@
-# devcompare: branch vs develop, behaviour and build performance
+# devcompare: branch vs develop, behaviour and simplifier speed
 
-Out-of-tree validation aid (never committed).  Usage, from a worktree:
+Out-of-tree validation aid (never committed) for changes to HOL4's
+simplifier.  It answers two questions about a branch B against its develop
+base A: does anything behave differently, and is any simplifier call
+slower?  Usage, from a worktree:
 
-    .agent-files/devcompare/devcompare.py --report DIR [--rounds 3] \
-        [--base REV] [--head REV] [--jobs N] [--seq FILE] [--keep] \
-        </dev/null
+    .agent-files/devcompare/devcompare.py --report DIR [--base REV] \
+        [--head REV] [--jobs N] [--pairs 5] [--confirm-pairs 10] \
+        [--seq FILE] [--keep] </dev/null
 
 - A = `--base` (default `git merge-base HEAD origin/develop`), B = `--head`
-  (default `HEAD`).  Each round clones both fresh with `git clone --shared`
-  from the main worktree into `--work` (default
-  `.agent-files/devcompare-work`), configures, and builds them concurrently
-  with the full src/ sequence (`--seq` to change), `-j` half the cores each.
-- Round 1 compares behaviour: theories built on each side; theory files
-  that differ (modulo embedded parent hashes) are loaded and dumped
-  structurally with `dump.sml` (theorems, hyps, tags, constants, types,
-  parents, ThmSetData exports) and diffed, ignoring B-only lines listed in
-  `ALLOWED_ADDITIONS` (#2236's `marker` constants `Split` and `ExcludeX`);
-  `corpus.sml` (ordinary simp/tactic/decision-procedure calls) is run on
-  both sides and diffed, with A run twice to exclude nondeterministic
-  output.
-- Performance: per-target child CPU seconds from Holmake's
-  `.hol/build-logs/target-times`, all rounds.  Defaults: a target
-  regresses at > 3% and >= 1s with full A/B separation; the whole build at
-  a median per-round B/A ratio > 1% with every round > 1.
-- Exit: 0 clean, |1 behaviour difference, |2 performance regression,
-  4 harness failure.  `REPORT.md`, `summary.json`, diffs, corpus outputs,
-  logs and per-round times go to `--report`.  Clones are deleted at the
-  end unless `--keep`.
+  (default `HEAD`).  Both are cloned fresh with `git clone --shared` into
+  `--work` (default `.agent-files/devcompare-work`), configured and built
+  concurrently with the full src/ sequence (`--seq` to change), `-j`
+  `--jobs` each.  The builds only provide the two HOLs; their time is not
+  compared.
+- Clones are deleted at the end unless `--keep`.
 
-A src-only round costs about 4000 CPU-s per side.
+## Behaviour
+
+- Theories built on each side; theory files that differ (modulo embedded
+  parent hashes) are loaded and dumped structurally with `dump.sml`
+  (theorems, hyps, tags, constants, types, parents, ThmSetData exports) and
+  diffed, ignoring B-only lines listed in `ALLOWED_ADDITIONS` (#2236's
+  `marker` constants `Split` and `ExcludeX`, each allowed once).
+- `corpus.sml` (ordinary simp/tactic/decision-procedure calls on the terms
+  and goals in `corpus-inputs.sml`) is run on both sides and diffed, with A
+  run twice to exclude nondeterministic output.
+- Every benchmark case's outcome (below) must be the same on A and B.
+
+## Simplifier speed
+
+`bench.sml` times simplifier calls in the built HOLs.  A case is one call
+on one input, with a stable ID `<workload>/<input>`, e.g.
+`asm/gvs/list.ALL_DISTINCT_APPEND`:
+
+| workload | call | input |
+|---|---|---|
+| `conv/<simpset>` | `SIMP_CONV ss []`, ss = `bool_ss`, `std_ss`, `srw_ss()` and the theory's own (`list_ss`, `arith_ss`, `int_ss`, `real_ss`, ...) | a theorem statement |
+| `rule/SIMP_RULE` | `SIMP_RULE ss thl`, theory's simpset and a short rewrite list of its lemmas | the theorem |
+| `goal/{simp,rw,SIMP_TAC}` | tactic, no theorems | the statement as a goal |
+| `thms/{simp,fs,gvs}` | tactic with the theory's rewrite list | the statement as a goal (fs, gvs: with its hypotheses as assumptions) |
+| `asm/{ASM_SIMP_TAC,FULL_SIMP_TAC,fs,rfs,gs,gvs}` | assumption-using tactics | `!x. A1 /\ A2 ==> C` as the goal `C` under assumptions `A1`, `A2` |
+| `ind/{simp,fs,gvs}` | tactic | the step goals of `Induct` on the statement (inductive hypothesis as assumption) |
+| `heavy/{fs,gs,gvs,ASM_SIMP_TAC}` | tactic | one statement's goal with all the theory's other sampled statements and hypotheses as assumptions |
+| `proof/<theory>.<name>` | a whole proof from HOL's own theory scripts, unchanged: simp-family calls with their original simpsets and rewrite lists, plus `Induct`/`Cases`/strip steps | the stored statement |
+| `corpus/...` | `SIMP_CONV (srw_ss())` and `simp`, `fs`, `gs`, `gvs`, `rw`, `FULL_SIMP_TAC arith_ss` | the corpus terms and goals (small calls) |
+
+Statements are eight theorems per theory, spread evenly by name, from
+`bool`, `list`, `rich_list`, `arithmetic`, `pair`, `pred_set`, `option`,
+`integer` and `real`.  Only APIs present on develop are used.  The `proof/`
+cases are calls made in real proofs; all others are generated from
+theorem statements.  A replayed proof runs in today's fully loaded
+context, so its simpset is not exactly the one the script saw.
+
+What one timing covers, in CPU seconds (user + system, garbage collection
+included) of a HOL process run with `--gcthreads 1`:
+
+- building the conversion or tactic from its simpset and theorem list, as
+  a proof script does at each use (`simp [th]` adds `th` to the simpset);
+- applying it to the input;
+- for tactics, applying the validation to the residual goals to get the
+  theorem.
+
+Loading, parsing the inputs, printing and comparing outcomes are outside
+it.  Each case is run once untimed (warm-up; its outcome is the one
+compared), then batches of n calls are timed with n doubling until a batch
+takes at least `--target-ms` (25 ms), and the last batch's time divided by
+n is the sample.  Failing calls (no change, unprovable goal) are timed
+like the others.
+
+## How a regression is decided
+
+- `--pairs` (5) pairs of fresh A and B processes each run the whole suite;
+  the two processes of a pair run at the same time, so they share the
+  box's load.  Each pair gives one B/A ratio per case.
+- A case is flagged when its median ratio is above 1.10
+  (`--case-threshold`) and every pair's ratio is above 1.  A workload
+  (CPU summed over its cases in each process) and the whole suite (`*`)
+  are flagged at 1.03 (`--workload-threshold`), so a small slowdown spread
+  over many calls is caught even when no single call crosses 10%.
+  Summing by CPU weights a workload by its expensive calls, so microsecond
+  calls don't dominate it.
+- Flagged cases, and every case of a flagged workload, run again alone in
+  `--confirm-pairs` (10) fresh pairs.  A case or workload flagged again by
+  the same rule is a **regression**; one whose median is still above the
+  threshold but with some pair not slower is **noisy**; the rest are
+  **cleared**.
+- Every process must exit 0, time every case and end with `DONE`; a
+  missing, partial or crashed run, a case without a time, or a noisy or
+  failed confirmation makes the result inconclusive.
+
+## Exit status and report
+
+Exit status bits: 1 behaviour difference (theories, corpus, build
+failures, or benchmark inputs or outcomes differing A vs B); 2 simplifier
+regression; 4 timing incomplete or inconclusive, or harness failure.  0 is
+clean.
+
+`--report` gets:
+
+- `REPORT.md`: verdicts, theory and corpus results, then the timing:
+  flagged workloads and cases with their screening and confirmation
+  ratios per pair, one row per workload (cases, outcome counts, median
+  CPU on A and B, B/A median and per pair), and the cases with the largest
+  and smallest ratios;
+- `timing.json`: every sample, screening and confirmation;
+  `timing-cases.csv`: one line per case (median µs on A and B, ratios,
+  verdict), for charts;
+- `bench/`: each benchmark process's output (inputs, outcomes, times);
+- `summary.json`, theory and corpus diffs, logs.
+
+Reading a timing row: `| asm/gvs | 52 | open 20, proved 32 | 140.2 | 151.9 |
+1.083 | 1.07 1.09 1.08 1.10 1.06 |` means the 52 `gvs` calls on stripped
+goals took 140.2 ms per process on A and 151.9 ms on B (medians over
+pairs), every pair saw B slower, and the median slowdown, 8.3%, is above
+the 3% workload threshold: flagged, then rerun to confirm.
+
+A run builds both sides (about 4000 CPU-s each for src/), then runs the
+benchmark in 10 processes, plus 20 more if anything is flagged.

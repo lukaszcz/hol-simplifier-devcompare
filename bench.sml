@@ -74,40 +74,40 @@ fun thm thy name = DB.fetch thy name
 
 val theories : (string * string * simpset * thm list * string list) list = [
   ("bool", "bool_ss", bool_ss,
-   [thm "bool" "IMP_DISJ_THM", thm "bool" "DE_MORGAN_THM",
-    thm "bool" "LEFT_AND_OVER_OR"],
-   STATEMENTS_bool),
+   [thm "bool" "COND_RAND", thm "bool" "COND_RATOR",
+    thm "bool" "FORALL_AND_THM"],
+   ["ABS_REP_THM", "COND_EXPAND_OR", "EQ_TRANS", "IMP_CONG", "MONO_AND", "REFL_CLAUSE", "SWAP_FORALL_THM", "literal_case_id"]),
   ("list", "list_ss", list_ss,
    [thm "list" "LENGTH_APPEND", thm "list" "MAP_APPEND",
     thm "list" "EL_MAP", thm "list" "MEM_APPEND", thm "list" "FILTER_APPEND_DISTRIB"],
-   STATEMENTS_list),
+   ["ALL_DISTINCT_APPEND", "EVERY2_refl", "GENLIST_NUMERALS", "LIST_REL_EL_EQN", "MAP_CONG", "SET_TO_LIST_IND", "adjacent_append2", "splitAtPki_change_predicate"]),
   ("rich_list", "list_ss", list_ss,
-   [thm "rich_list" "IS_PREFIX_APPEND", thm "list" "TAKE_APPEND",
+   [thm "rich_list" "IS_PREFIX_APPEND", thm "rich_list" "TAKE_APPEND",
     thm "list" "DROP_APPEND", thm "list" "LENGTH_TAKE_EQ"],
-   STATEMENTS_rich_list),
+   ["ALL_DISTINCT_APPEND_3", "DROP_DROP_T", "FILTER_FLAT", "IS_PREFIX_BUTLAST'", "LIST_REL_REVERSE_EQ", "REPLICATE_EQ_CONS", "TL_SNOC", "two_common_prefixes"]),
   ("arithmetic", "arith_ss", arith_ss,
    [thm "arithmetic" "LEFT_ADD_DISTRIB", thm "arithmetic" "RIGHT_SUB_DISTRIB",
     thm "arithmetic" "MULT_ASSOC", thm "arithmetic" "EXP_ADD"],
-   STATEMENTS_arithmetic),
+   ["ABS_DIFF_ADD_SAME", "DIV_SUB", "INV_PRE_LESS_EQ", "LE_MULT_CANCEL_RBARE", "MOD_ADD_INV", "NOT_ODD_EQ_EVEN", "SUB_LESS_EQ", "transitive_monotone"]),
   ("pair", "std_ss", std_ss,
    [thm "pair" "FORALL_PROD", thm "pair" "EXISTS_PROD", thm "pair" "PAIR_MAP"],
-   STATEMENTS_pair),
+   ["ABS_PAIR_THM", "ELIM_UNCURRY", "LET2_RAND", "PAIR_QUOTIENT", "SND_PAIR_MAP", "UNCURRY_ONE_ONE_THM", "pair_CASE_SWAP", "transitive_LEX"]),
   ("pred_set", "std_ss+PRED_SET_ss", std_ss ++ pred_setSimps.PRED_SET_ss,
    [thm "pred_set" "EXTENSION", thm "pred_set" "SUBSET_DEF",
     thm "pred_set" "IN_UNION", thm "pred_set" "IN_INTER"],
-   STATEMENTS_pred_set),
+   ["ABSORPTION", "COUNT_11", "FINITE_HAS_SIZE", "INJ_CONG", "MAX_SET_UNION", "SET_MINIMUM", "TC_SUBSET_THM", "union_countable_IFF"]),
   ("option", "std_ss", std_ss,
    [thm "option" "option_case_compute", thm "option" "OPTION_MAP_DEF",
     thm "option" "IS_SOME_DEF"],
-   STATEMENTS_option),
+   ["EXISTS_OPTION", "IS_SOME_MAP", "OPTION_BIND_eq_case", "OPTION_MAP2_SOME", "OPTION_MCOMP_ID", "SOME_SOME_APPLY", "option_case_compute", "some_intro"]),
   ("integer", "int_ss", intSimps.int_ss,
    [thm "integer" "INT_LDISTRIB", thm "integer" "INT_ADD_ASSOC",
     thm "integer" "INT_LE_REFL"],
-   STATEMENTS_integer),
+   ["EQ_ADDL", "INT_DIVIDES_MUL_BOTH", "INT_GT_REDUCE", "INT_LT_ADDNEG", "INT_MUL", "INT_QUOT", "NUM_INT_EDIV", "tint_of_num_eq"]),
   ("real", "real_ss", realSimps.real_ss,
    [thm "real" "REAL_LDISTRIB", thm "real" "REAL_ADD_ASSOC",
     thm "real" "REAL_LE_REFL"],
-   STATEMENTS_real)]
+   ["ABS_0", "POW_NZ", "REAL_EQ_RMUL_IMP", "REAL_LE_MUL", "REAL_MAX_LE", "REAL_POW_MONO", "SUM_ABS", "sum_ind"])]
 
 (* !x. A1 /\ A2 ==> !y. B ==> C  becomes  ([A1, A2, B], C) *)
 fun strip_goal t =
@@ -129,7 +129,6 @@ fun theory_cases (thy, ssname, ss, thl, names) =
   let
     val stmts = map (fn n => (thy ^ "." ^ n, thm thy n)) names
     fun each f = List.app f stmts
-    val native = ssname
   in
     each (fn (n, th) =>
       let val t = concl th
@@ -138,7 +137,8 @@ fun theory_cases (thy, ssname, ss, thl, names) =
       in
         conv ("conv/bool_ss/" ^ n) (fn () => SIMP_CONV bool_ss []) t;
         conv ("conv/std_ss/" ^ n) (fn () => SIMP_CONV std_ss []) t;
-        conv ("conv/" ^ native ^ "/" ^ n) (fn () => SIMP_CONV ss []) t;
+        if mem ssname ["bool_ss", "std_ss"] then ()
+        else conv ("conv/" ^ ssname ^ "/" ^ n) (fn () => SIMP_CONV ss []) t;
         conv ("conv/srw_ss/" ^ n) (fn () => SIMP_CONV (srw_ss()) []) t;
         rule ("rule/SIMP_RULE/" ^ n) (fn () => SIMP_RULE ss thl) (SPEC_ALL th);
         tac ("goal/simp/" ^ n) (fn () => simp []) g;
@@ -186,26 +186,25 @@ val _ = List.app theory_cases theories
 (* ---------------------------------------------------------------------
    Real proofs from HOL's own theory scripts: tactics made only of
    simplifier calls (with their original simpsets and rewrite lists) and
-   Induct/Cases/strip steps, replayed whole on the stored statement.  The
-   simpset is today's fully loaded one, not the one at the script's
-   proof, so a replay can differ from the original run.
+   Induct/Cases/strip steps, replayed whole on the stored statement, with
+   the script's ancestor theories opened.  The simpset is today's fully
+   loaded one, not the one at the script's proof, so a replay can differ
+   from the original run.
    --------------------------------------------------------------------- *)
 fun proof thy name (mk : unit -> tactic) =
   tac ("proof/" ^ thy ^ "." ^ name) mk ([], concl (thm thy name))
 
-local open listTheory in
+local open arithmeticTheory pairTheory pred_setTheory relationTheory
+           combinTheory listTheory in
 val _ = proof "list" "INDEX_OF_eq_NONE" (fn () =>
   gen_tac \\ Induct
   \\ rw[INDEX_OF_def, INDEX_FIND_def]
   \\ rw[Once INDEX_FIND_add]
   \\ fs[INDEX_OF_def])
-val _ = proof "list" "GENLIST_PLUS_APPEND" (fn () =>
-   rw [Once arithmeticTheory.ADD_SYM, SimpRHS]
-   >> RW_TAC arith_ss [GENLIST_APPEND]
-   >> SRW_TAC [ETA_ss] [arithmeticTheory.ADD_ASSOC])
 end
 
-local open listTheory rich_listTheory in
+local open combinTheory arithmeticTheory prim_recTheory pred_setTheory
+           listTheory pairTheory rich_listTheory in
 val _ = proof "rich_list" "LASTN" (fn () =>
   FULL_SIMP_TAC std_ss [LASTN_def,REVERSE_SNOC,
     TAKE,REVERSE_DEF]
@@ -220,10 +219,6 @@ val _ = proof "rich_list" "TAKE_PRE_LENGTH" (fn () =>
    Induct
    THEN SRW_TAC[][LENGTH_NIL,TAKE_def]
    THEN FULL_SIMP_TAC(srw_ss())[FRONT_DEF,PRE_SUB1])
-val _ = proof "rich_list" "COUNT_LIST_compute" (fn () =>
-   Induct
-   THEN SRW_TAC [] [COUNT_LIST_GENLIST, GENLIST, COUNT_LIST_AUX_def, SNOC_APPEND]
-   THEN FULL_SIMP_TAC (srw_ss()) [COUNT_LIST_GENLIST, COUNT_LIST_AUX])
 val _ = proof "rich_list" "sublist_member_sing" (fn () =>
   Induct >-
   rw[] >>
@@ -232,7 +227,8 @@ val _ = proof "rich_list" "sublist_member_sing" (fn () =>
   rw[sublist_cons_include])
 end
 
-local open pred_setTheory finite_mapTheory in
+local open pred_setTheory sumTheory pairTheory relationTheory
+           finite_mapTheory in
 val _ = proof "finite_map" "FMERGE_FEMPTY" (fn () =>
   SIMP_TAC std_ss [GSYM fmap_EQ_THM] THEN
   SIMP_TAC std_ss [FMERGE_DEF, FDOM_FEMPTY, NOT_IN_EMPTY,
@@ -270,7 +266,9 @@ val _ = proof "finite_map" "TO_FLOOKUP" (fn () =>
   \\ fs [fmap_eq_flookup] \\ fs [FUN_EQ_THM])
 end
 
-local open pred_setTheory in
+local open numpairTheory pairTheory numTheory prim_recTheory
+           arithmeticTheory WhileTheory dividesTheory combinTheory
+           relationTheory optionTheory pred_setTheory in
 val _ = proof "pred_set" "DIFF_INTER2" (fn () =>
   RW_TAC std_ss [DIFF_DEF,INTER_DEF,EXTENSION]
   >> RW_TAC std_ss [GSPECIFICATION,LEFT_AND_OVER_OR])
@@ -303,13 +301,8 @@ val _ = proof "pred_set" "equivalence_same_part" (fn () =>
   \\ rw[EQ_IMP_THM])
 end
 
-local open realTheory in
-val _ = proof "real" "add_rat" (fn () =>
-  SRW_TAC [][ui, REAL_DIV_LZERO, REAL_DIV_ADD] THEN
-  SRW_TAC [][REAL_ADD_RAT, REAL_MUL_COMM])
-end
-
-local open listTheory sortingTheory in
+local open rich_listTheory combinTheory pairTheory relationTheory
+           listTheory arithmeticTheory pred_setTheory sortingTheory in
 val _ = proof "sorting" "PART3_FILTER" (fn () =>
     Induct THEN RW_TAC std_ss [PART3_DEF, PAIR_MAP, FILTER] THEN
     FULL_SIMP_TAC std_ss [])

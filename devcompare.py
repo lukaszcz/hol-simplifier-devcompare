@@ -36,7 +36,8 @@ flagged when the median of its per-pair B/A ratios exceeds
 one kind of call, one call of each summed per process) and the whole suite
 likewise at --workload-threshold.  Flagged cases, and every case of a
 flagged workload, are run again alone in --confirm-pairs fresh pairs: what
-is flagged again is a regression, what is above the threshold only at the median is noisy.
+is flagged again is a regression, what is above the threshold only at the
+median is noisy.
 
 Exit status, bits: 1 behaviour difference; 2 simplifier regression;
 4 timing incomplete or inconclusive (a benchmark process failed, a case or

@@ -77,7 +77,7 @@ like the others.
   box's load.  Each pair gives one B/A ratio per case.
 - A case is flagged when its median ratio is above 1.10
   (`--case-threshold`) and every pair's ratio is above 1.  A workload
-  (CPU summed over its cases in each process) and the whole suite (`*`)
+  (the CPU of one call of each of its cases, summed, in each process) and the whole suite (`*`)
   are flagged at 1.03 (`--workload-threshold`), so a small slowdown spread
   over many calls is caught even when no single call crosses 10%.
   Summing by CPU weights a workload by its expensive calls, so microsecond
@@ -111,11 +111,25 @@ clean.
 - `bench/`: each benchmark process's output (inputs, outcomes, times);
 - `summary.json`, theory and corpus diffs, logs.
 
-Reading a timing row: `| asm/gvs | 52 | open 20, proved 32 | 140.2 | 151.9 |
-1.083 | 1.07 1.09 1.08 1.10 1.06 |` means the 52 `gvs` calls on stripped
-goals took 140.2 ms per process on A and 151.9 ms on B (medians over
-pairs), every pair saw B slower, and the median slowdown, 8.3%, is above
-the 3% workload threshold: flagged, then rerun to confirm.
+Reading a timing row (from the unchanged control below):
+`| heavy/gs | 18 | open 14, proved 4 | 494.3 | 491.6 | 0.999 | 0.993 1.009
+0.999 0.975 1.016 |` means one `gs` call on each of the 18 heavy goals
+(14 left open, 4 proved) adds up to 494.3 ms of CPU on A and 491.6 ms on
+B (medians over pairs), and the pairs disagree on which side is faster:
+not flagged.  A flagged case reads `` `corpus/SIMP_CONV-srw/mod_add`
+**regressed**: screening x1.245 (1.316 1.245 1.180 1.239 1.373);
+confirmation x1.157 (1.125 1.319 ...) ``: slower in every pair of both
+rounds, by a median above 10%.
+
+Checked on develop `fbf76579b5`, by the full entry point:
+
+- A against itself: exit 0.  One case of 1196 was flagged on screening
+  and cleared on confirmation (x1.005); no workload was flagged; the
+  suite's B/A was 1.000.
+- A against a local commit adding 150 µs of CPU (about 30%) to
+  `SIMP_CONV` on the one corpus term `(x + 10) MOD 5`: exit 2.  Only
+  that case was flagged, and confirmed (above); no other case or
+  workload was flagged.
 
 The suite has about 1,200 cases.  One benchmark process takes about 95 CPU
 seconds, most of it loading and batching; the calls themselves sum to

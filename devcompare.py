@@ -33,10 +33,10 @@ built HOLs, as CPU seconds per call.  --pairs pairs of fresh A and B
 processes run it, each pair's two processes at the same time.  A case is
 flagged when the median of its per-pair B/A ratios exceeds
 1 + --case-threshold and every ratio exceeds 1; a workload (the cases of
-one kind of call, summed per process) and the whole suite likewise at
---workload-threshold.  Flagged cases, and every case of a flagged workload,
-are run again alone in --confirm-pairs fresh pairs: what is flagged again
-is a regression, what is above the threshold only at the median is noisy.
+one kind of call, one call of each summed per process) and the whole suite
+likewise at --workload-threshold.  Flagged cases, and every case of a
+flagged workload, are run again alone in --confirm-pairs fresh pairs: what
+is flagged again is a regression, what is above the threshold only at the median is noisy.
 
 Exit status, bits: 1 behaviour difference; 2 simplifier regression;
 4 timing incomplete or inconclusive (a benchmark process failed, a case or
@@ -785,7 +785,7 @@ def timing_section(t: dict, s: dict) -> list[str]:
     counts: dict[str, Counter] = {}
     for c, k in t["kinds"].items():
         counts.setdefault(workload(c), Counter())[k] += 1
-    L += ["Workloads (CPU per process summed over the workload's cases; "
+    L += ["Workloads (CPU of one call of each of the workload's cases, summed; "
           "outcomes of its calls):", "",
           "| workload | cases | outcomes | A ms | B ms | B/A median | "
           "B/A per pair |", "|---|---|---|---|---|---|---|"]

@@ -132,25 +132,27 @@ clean.
 - `summary.json`, theory and corpus diffs, logs.
 
 Reading a timing row (from the unchanged control below):
-`| heavy/gs | 18 | open 14, proved 4 | 494.3 | 491.6 | 0.999 | 0.993 1.009
-0.999 0.975 1.016 |` means one `gs` call on each of the 18 heavy goals
-(14 left open, 4 proved) adds up to 494.3 ms of CPU on A and 491.6 ms on
+`| heavy/gs | 18 | open 14, proved 4 | 485.4 | 487.9 | 1.004 | 1.028 1.009
+1.004 0.996 1.002 |` means one `gs` call on each of the 18 heavy goals
+(14 left open, 4 proved) adds up to 485.4 ms of CPU on A and 487.9 ms on
 B (medians over pairs), and the pairs disagree on which side is faster:
 not flagged.  A flagged case reads `` `corpus/SIMP_CONV-srw/mod_add`
-**regressed**: screening x1.245 (1.316 1.245 1.180 1.239 1.373);
-confirmation x1.157 (1.125 1.319 ...) ``: slower in every pair of both
+**regressed**: screening x1.317 (1.303 1.193 1.317 1.330 1.372);
+confirmation x1.317 (1.329 1.286 ...) ``: slower in every pair of both
 rounds, by a median above 10%.
 
 Checked on develop `fbf76579b5`, by the full entry point, with this
-checker at `326c554`:
+checker at `16de029`:
 
 - A against itself: exit 0.  One case of 1196 was flagged on screening
-  and cleared on confirmation (x1.005); no workload was flagged; the
-  suite's B/A was 1.000.
+  (x1.114) and cleared on confirmation (x1.020); no workload was
+  flagged; the suite's B/A was 1.003.
 - A against a local commit adding 150 µs of CPU (about 30%) to
-  `SIMP_CONV` on the one corpus term `(x + 10) MOD 5`: exit 2.  Only
-  that case was flagged, and confirmed (above); no other case or
-  workload was flagged.
+  `SIMP_CONV` on the one corpus term `(x + 10) MOD 5`: exit 2.  That
+  case and its workload, `corpus/SIMP_CONV-srw` (x1.047), were flagged
+  and confirmed as regressions (above); the one other case flagged on
+  screening, a proof replay with one outlying pair (x3.27), was cleared
+  on confirmation.
 
 The suite has about 1,200 cases.  One benchmark process takes about 95 CPU
 seconds, most of it loading and batching; the calls themselves sum to

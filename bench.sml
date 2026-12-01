@@ -59,10 +59,15 @@ fun add id input (f : unit -> 'a) (show : 'a -> string) =
 
 val ctxt = Context.snapshot ()
 fun conv id (mk : unit -> conv) t = add id (term_out t) (fn () => mk () t) thm_out
-fun rule id (mk : unit -> thm -> thm) th =
-  add id (thm_out th) (fn () => mk () th) thm_out
-fun tac id (mk : unit -> tactic) g =
-  add id (goal_out g)
+(* The input of a rule or tactic case includes the theorems its call is
+   given (uses), so a changed rewrite theorem shows as a changed input. *)
+fun with_uses s [] = s
+  | with_uses s uses =
+    s ^ " USING " ^ String.concatWith " ; " (map thm_out uses)
+fun rule id (mk : unit -> thm -> thm) uses th =
+  add id (with_uses (thm_out th) uses) (fn () => mk () th) thm_out
+fun tac id (mk : unit -> tactic) uses g =
+  add id (with_uses (goal_out g) uses)
       (fn () => let val (gs, vf) = mk () g ctxt
                 in (gs, vf (map mk_thm gs)) end)
       (fn (gs, th) => "GOALS " ^ Int.toString (length gs) ^ " " ^
@@ -144,27 +149,28 @@ fun theory_cases (thy, ssname, ss, thl, names) =
         if mem ssname ["bool_ss", "std_ss"] then ()
         else conv ("conv/" ^ ssname ^ "/" ^ n) (fn () => SIMP_CONV ss []) t;
         conv ("conv/srw_ss/" ^ n) (fn () => SIMP_CONV (srw_ss()) []) t;
-        rule ("rule/SIMP_RULE/" ^ n) (fn () => SIMP_RULE ss thl) (SPEC_ALL th);
-        tac ("goal/simp/" ^ n) (fn () => simp []) g;
-        tac ("goal/rw/" ^ n) (fn () => rw []) g;
-        tac ("goal/SIMP_TAC/" ^ n) (fn () => SIMP_TAC ss []) g;
-        tac ("thms/simp/" ^ n) (fn () => simp thl) g;
-        tac ("thms/fs/" ^ n) (fn () => fs thl) sg;
-        tac ("thms/gvs/" ^ n) (fn () => gvs thl) sg;
+        rule ("rule/SIMP_RULE/" ^ n) (fn () => SIMP_RULE ss thl) thl
+             (SPEC_ALL th);
+        tac ("goal/simp/" ^ n) (fn () => simp []) [] g;
+        tac ("goal/rw/" ^ n) (fn () => rw []) [] g;
+        tac ("goal/SIMP_TAC/" ^ n) (fn () => SIMP_TAC ss []) [] g;
+        tac ("thms/simp/" ^ n) (fn () => simp thl) thl g;
+        tac ("thms/fs/" ^ n) (fn () => fs thl) thl sg;
+        tac ("thms/gvs/" ^ n) (fn () => gvs thl) thl sg;
         if null (fst sg) then ()
-        else (tac ("asm/ASM_SIMP_TAC/" ^ n) (fn () => ASM_SIMP_TAC ss []) sg;
-              tac ("asm/FULL_SIMP_TAC/" ^ n) (fn () => FULL_SIMP_TAC ss []) sg;
-              tac ("asm/fs/" ^ n) (fn () => fs []) sg;
-              tac ("asm/rfs/" ^ n) (fn () => rfs []) sg;
-              tac ("asm/gs/" ^ n) (fn () => gs []) sg;
-              tac ("asm/gvs/" ^ n) (fn () => gvs []) sg);
+        else (tac ("asm/ASM_SIMP_TAC/" ^ n) (fn () => ASM_SIMP_TAC ss []) [] sg;
+              tac ("asm/FULL_SIMP_TAC/" ^ n) (fn () => FULL_SIMP_TAC ss []) [] sg;
+              tac ("asm/fs/" ^ n) (fn () => fs []) [] sg;
+              tac ("asm/rfs/" ^ n) (fn () => rfs []) [] sg;
+              tac ("asm/gs/" ^ n) (fn () => gs []) [] sg;
+              tac ("asm/gvs/" ^ n) (fn () => gvs []) [] sg);
         case step_goals t of
             [] => ()
           | sgl => List.app (fn (i, sg) =>
                     let val n = n ^ "#" ^ Int.toString i
-                    in tac ("ind/simp/" ^ n) (fn () => simp []) sg;
-                       tac ("ind/fs/" ^ n) (fn () => fs thl) sg;
-                       tac ("ind/gvs/" ^ n) (fn () => gvs []) sg
+                    in tac ("ind/simp/" ^ n) (fn () => simp []) [] sg;
+                       tac ("ind/fs/" ^ n) (fn () => fs thl) thl sg;
+                       tac ("ind/gvs/" ^ n) (fn () => gvs []) [] sg
                     end) (Lib.enumerate 1 sgl)
       end);
     (* Heavy goals: one statement's stripped goal with every other
@@ -178,10 +184,10 @@ fun theory_cases (thy, ssname, ss, thl, names) =
                         concl t :: fst (strip_goal (concl t))) others)
           val g = (asl @ extra, w)
       in
-        tac ("heavy/fs/" ^ n) (fn () => fs []) g;
-        tac ("heavy/gs/" ^ n) (fn () => gs []) g;
-        tac ("heavy/gvs/" ^ n) (fn () => gvs []) g;
-        tac ("heavy/ASM_SIMP_TAC/" ^ n) (fn () => ASM_SIMP_TAC (srw_ss()) []) g
+        tac ("heavy/fs/" ^ n) (fn () => fs []) [] g;
+        tac ("heavy/gs/" ^ n) (fn () => gs []) [] g;
+        tac ("heavy/gvs/" ^ n) (fn () => gvs []) [] g;
+        tac ("heavy/ASM_SIMP_TAC/" ^ n) (fn () => ASM_SIMP_TAC (srw_ss()) []) [] g
       end) (List.take (stmts, Int.min (2, length stmts)))
   end
 
@@ -193,14 +199,17 @@ val _ = List.app theory_cases theories
    Induct/Cases/strip steps, replayed whole on the stored statement, with
    the script's ancestor theories opened.  The simpset is today's fully
    loaded one, not the one at the script's proof, so a replay can differ
-   from the original run.
+   from the original run.  `uses` lists the theorems the tactic names, so
+   that a changed lemma shows as a changed input.
    --------------------------------------------------------------------- *)
-fun proof thy name (mk : unit -> tactic) =
-  tac ("proof/" ^ thy ^ "." ^ name) mk ([], concl (thm thy name))
+fun proof thy name uses (mk : unit -> tactic) =
+  tac ("proof/" ^ thy ^ "." ^ name) mk uses ([], concl (thm thy name))
 
 local open arithmeticTheory pairTheory pred_setTheory relationTheory
            combinTheory listTheory in
-val _ = proof "list" "INDEX_OF_eq_NONE" (fn () =>
+val _ = proof "list" "INDEX_OF_eq_NONE"
+  [INDEX_OF_def, INDEX_FIND_def, INDEX_FIND_add]
+  (fn () =>
   gen_tac \\ Induct
   \\ rw[INDEX_OF_def, INDEX_FIND_def]
   \\ rw[Once INDEX_FIND_add]
@@ -209,21 +218,31 @@ end
 
 local open combinTheory arithmeticTheory prim_recTheory pred_setTheory
            listTheory pairTheory rich_listTheory in
-val _ = proof "rich_list" "LASTN" (fn () =>
+val _ = proof "rich_list" "LASTN"
+  [LASTN_def, REVERSE_SNOC, TAKE, REVERSE_DEF, SNOC_APPEND]
+  (fn () =>
   FULL_SIMP_TAC std_ss [LASTN_def,REVERSE_SNOC,
     TAKE,REVERSE_DEF]
   THEN FULL_SIMP_TAC std_ss [SNOC_APPEND])
-val _ = proof "rich_list" "IS_PREFIX_EQ_REWRITE" (fn () =>
+val _ = proof "rich_list" "IS_PREFIX_EQ_REWRITE"
+  [IS_PREFIX_EQ_TAKE, LENGTH_TAKE, TAKE_EQ_REWRITE]
+  (fn () =>
     rw [IS_PREFIX_EQ_TAKE]
  >> rw [LENGTH_TAKE, TAKE_EQ_REWRITE])
-val _ = proof "rich_list" "chunks_tr_thm" (fn () =>
+val _ = proof "rich_list" "chunks_tr_thm"
+  [FUN_EQ_THM, chunks_tr_def, chunks_tr_aux_thm]
+  (fn () =>
   simp[FUN_EQ_THM, chunks_tr_def]
   \\ Cases \\ rw[chunks_tr_aux_thm])
-val _ = proof "rich_list" "TAKE_PRE_LENGTH" (fn () =>
+val _ = proof "rich_list" "TAKE_PRE_LENGTH"
+  [LENGTH_NIL, TAKE_def, FRONT_DEF, PRE_SUB1]
+  (fn () =>
    Induct
    THEN SRW_TAC[][LENGTH_NIL,TAKE_def]
    THEN FULL_SIMP_TAC(srw_ss())[FRONT_DEF,PRE_SUB1])
-val _ = proof "rich_list" "sublist_member_sing" (fn () =>
+val _ = proof "rich_list" "sublist_member_sing"
+  [sublist_nil, sublist_cons, sublist_cons_include]
+  (fn () =>
   Induct >-
   rw[] >>
   rw[] >-
@@ -233,39 +252,63 @@ end
 
 local open pred_setTheory sumTheory pairTheory relationTheory
            finite_mapTheory in
-val _ = proof "finite_map" "FMERGE_FEMPTY" (fn () =>
+val _ = proof "finite_map" "FMERGE_FEMPTY"
+  [fmap_EQ_THM, FMERGE_DEF, FDOM_FEMPTY, NOT_IN_EMPTY, UNION_EMPTY]
+  (fn () =>
   SIMP_TAC std_ss [GSYM fmap_EQ_THM] THEN
   SIMP_TAC std_ss [FMERGE_DEF, FDOM_FEMPTY, NOT_IN_EMPTY,
         UNION_EMPTY])
-val _ = proof "finite_map" "FUNION_FMERGE_WITH_KEY" (fn () =>
+val _ = proof "finite_map" "FUNION_FMERGE_WITH_KEY"
+  [fmap_eq_flookup, FLOOKUP_FMERGE_WITH_KEY, FLOOKUP_FUNION,
+   FLOOKUP_DEF, DISJOINT_ALT]
+  (fn () =>
   rw[fmap_eq_flookup, FLOOKUP_FMERGE_WITH_KEY, FLOOKUP_FUNION] >>
   CASE_TAC >> simp[] >> CASE_TAC >> simp[] >> gvs[FLOOKUP_DEF, DISJOINT_ALT])
-val _ = proof "finite_map" "DOMSUB_COMMUTES" (fn () =>
+val _ = proof "finite_map" "DOMSUB_COMMUTES"
+  [fmap_EQ, DELETE_COMM, FUN_EQ_THM, DOMSUB_FAPPLY_THM]
+  (fn () =>
   SRW_TAC [][GSYM fmap_EQ,DELETE_COMM] THEN
   SRW_TAC [][FUN_EQ_THM,DOMSUB_FAPPLY_THM] THEN
   SRW_TAC [][])
-val _ = proof "finite_map" "FUPDATE_LIST_EQ_FEMPTY" (fn () =>
+val _ = proof "finite_map" "FUPDATE_LIST_EQ_FEMPTY"
+  [EQ_IMP_THM, FUPDATE_LIST_THM, fmap_EQ_THM, FDOM_FUPDATE_LIST]
+  (fn () =>
   srw_tac[][EQ_IMP_THM,FUPDATE_LIST_THM] >>
   full_simp_tac(srw_ss())[GSYM fmap_EQ_THM,FDOM_FUPDATE_LIST])
-val _ = proof "finite_map" "o_f_FUNION" (fn () =>
+val _ = proof "finite_map" "o_f_FUNION"
+  [fmap_EQ_THM, FUNION_DEF, o_f_FAPPLY]
+  (fn () =>
   simp[GSYM fmap_EQ_THM,FUNION_DEF] >>
   rw[o_f_FAPPLY])
-val _ = proof "finite_map" "FUPDATE_EQ_FUNION" (fn () =>
+val _ = proof "finite_map" "FUPDATE_EQ_FUNION"
+  [fmap_EQ_THM, FDOM_FUPDATE, FAPPLY_FUPDATE_THM, FUNION_DEF,
+   EXTENSION]
+  (fn () =>
   gen_tac >> Cases >>
   simp[GSYM fmap_EQ_THM,FDOM_FUPDATE,FAPPLY_FUPDATE_THM,FUNION_DEF] >>
   simp[EXTENSION])
-val _ = proof "finite_map" "FDIFF_FUNION" (fn () =>
+val _ = proof "finite_map" "FDIFF_FUNION"
+  [FDIFF_def, DRESTRICTED_FUNION, fmap_eq_flookup, FLOOKUP_DRESTRICT,
+   FLOOKUP_FUNION, FLOOKUP_DEF]
+  (fn () =>
   rw[FDIFF_def, DRESTRICTED_FUNION] >>
   rw[fmap_eq_flookup] >>
   rw[FLOOKUP_DRESTRICT, FLOOKUP_FUNION] >> fs[] >>
   rw[FLOOKUP_DEF])
-val _ = proof "finite_map" "FDIFF_FDOMSUB_INSERT" (fn () =>
+val _ = proof "finite_map" "FDIFF_FDOMSUB_INSERT"
+  [fmap_eq_flookup, FDIFF_def, FLOOKUP_DRESTRICT, DOMSUB_FLOOKUP_THM]
+  (fn () =>
   rw[fmap_eq_flookup,FDIFF_def,FLOOKUP_DRESTRICT,DOMSUB_FLOOKUP_THM] >>
   rw[] >> gvs[])
-val _ = proof "finite_map" "FDIFF_BOUND" (fn () =>
+val _ = proof "finite_map" "FDIFF_BOUND"
+  [FDIFF_def, fmap_eq_flookup, FLOOKUP_DRESTRICT, flookup_thm]
+  (fn () =>
   rw[FDIFF_def,fmap_eq_flookup,FLOOKUP_DRESTRICT] >>
   rw[] >> gvs[flookup_thm])
-val _ = proof "finite_map" "TO_FLOOKUP" (fn () =>
+val _ = proof "finite_map" "TO_FLOOKUP"
+  [SUBMAP_FLOOKUP_EQN, FLOOKUP_DEF, FRANGE_DEF, FEVERY_DEF,
+   fmap_eq_flookup, FUN_EQ_THM]
+  (fn () =>
   fs [SUBMAP_FLOOKUP_EQN,FLOOKUP_DEF,FRANGE_DEF,FEVERY_DEF]
   \\ fs [fmap_eq_flookup] \\ fs [FUN_EQ_THM])
 end
@@ -273,33 +316,50 @@ end
 local open numpairTheory pairTheory numTheory prim_recTheory
            arithmeticTheory WhileTheory dividesTheory combinTheory
            relationTheory optionTheory pred_setTheory in
-val _ = proof "pred_set" "DIFF_INTER2" (fn () =>
+val _ = proof "pred_set" "DIFF_INTER2"
+  [DIFF_DEF, INTER_DEF, EXTENSION, GSPECIFICATION, LEFT_AND_OVER_OR]
+  (fn () =>
   RW_TAC std_ss [DIFF_DEF,INTER_DEF,EXTENSION]
   >> RW_TAC std_ss [GSPECIFICATION,LEFT_AND_OVER_OR])
-val _ = proof "pred_set" "IMAGE_11" (fn () =>
+val _ = proof "pred_set" "IMAGE_11"
+  [EQ_IMP_THM, EXTENSION]
+  (fn () =>
   STRIP_TAC THEN SIMP_TAC (srw_ss()) [EQ_IMP_THM] THEN
   SRW_TAC [boolSimps.DNF_ss][EXTENSION, EQ_IMP_THM])
-val _ = proof "pred_set" "FINITE_COUNT" (fn () =>
+val _ = proof "pred_set" "FINITE_COUNT"
+  [COUNT_ZERO, FINITE_EMPTY, COUNT_SUC, FINITE_INSERT]
+  (fn () =>
    Induct THENL
    [RW_TAC bool_ss [COUNT_ZERO, FINITE_EMPTY],
     RW_TAC bool_ss [COUNT_SUC, FINITE_INSERT]])
-val _ = proof "pred_set" "COUNT_MONO" (fn () =>
+val _ = proof "pred_set" "COUNT_MONO"
+  [count_def, SUBSET_DEF, GSPECIFICATION]
+  (fn () =>
     SRW_TAC [] [count_def, SUBSET_DEF, GSPECIFICATION]
  >> RW_TAC arith_ss [])
-val _ = proof "pred_set" "BIGUNION_SING" (fn () =>
+val _ = proof "pred_set" "BIGUNION_SING"
+  [EXTENSION, IN_BIGUNION, IN_INSERT, NOT_IN_EMPTY]
+  (fn () =>
   SIMP_TAC bool_ss [EXTENSION, IN_BIGUNION, IN_INSERT, NOT_IN_EMPTY] THEN
   SIMP_TAC bool_ss [GSYM EXTENSION])
-val _ = proof "pred_set" "partitions_inj" (fn () =>
+val _ = proof "pred_set" "partitions_inj"
+  [partitions_thm, SET_EQ_SUBSET, SUBSET_DEF, EXISTS_UNIQUE_THM]
+  (fn () =>
   rw[partitions_thm]
   \\ rw[SET_EQ_SUBSET]
   \\ fs[SUBSET_DEF, EXISTS_UNIQUE_THM] \\ REV_FULL_SIMP_TAC(srw_ss())[])
-val _ = proof "pred_set" "SING_partitions" (fn () =>
+val _ = proof "pred_set" "SING_partitions"
+  [partitions_thm, EQ_IMP_THM, SET_EQ_SUBSET, SUBSET_DEF,
+   EXISTS_UNIQUE_THM]
+  (fn () =>
   rw[partitions_thm]
   \\ rw[EQ_IMP_THM]
   >- ( rw[SET_EQ_SUBSET] \\ rw[SUBSET_DEF] \\ fs[EXISTS_UNIQUE_THM] )
   >- ( strip_tac \\ fs[] )
   \\ simp[EXISTS_UNIQUE_THM])
-val _ = proof "pred_set" "equivalence_same_part" (fn () =>
+val _ = proof "pred_set" "equivalence_same_part"
+  [ALT_equivalence, FUN_EQ_THM, EQ_IMP_THM]
+  (fn () =>
   rw[ALT_equivalence]
   \\ rw[Once FUN_EQ_THM, SimpRHS]
   \\ rw[EQ_IMP_THM])
@@ -307,7 +367,9 @@ end
 
 local open rich_listTheory combinTheory pairTheory relationTheory
            listTheory arithmeticTheory pred_setTheory sortingTheory in
-val _ = proof "sorting" "PART3_FILTER" (fn () =>
+val _ = proof "sorting" "PART3_FILTER"
+  [PART3_DEF, PAIR_MAP, FILTER]
+  (fn () =>
     Induct THEN RW_TAC std_ss [PART3_DEF, PAIR_MAP, FILTER] THEN
     FULL_SIMP_TAC std_ss [])
 end
@@ -319,7 +381,7 @@ val _ = List.app (fn (n, t) =>
           conv ("corpus/SIMP_CONV-srw/" ^ n) (fn () => SIMP_CONV (srw_ss()) []) t)
         terms
 val _ = List.app (fn (tn, mk) =>
-          List.app (fn (gn, g) => tac ("corpus/" ^ tn ^ "/" ^ gn) mk g) goals)
+          List.app (fn (gn, g) => tac ("corpus/" ^ tn ^ "/" ^ gn) mk [] g) goals)
         [("simp", fn () => simp []), ("fs", fn () => fs []),
          ("gs", fn () => gs []), ("gvs", fn () => gvs []),
          ("rw", fn () => rw []),

@@ -271,6 +271,22 @@ class BenchRuns(unittest.TestCase):
         self.assertEqual(path_changes([("A", 1, run()), ("B", 1, run())],
                                       run()), [])
 
+    def test_nothing_left_to_time_is_inconclusive_not_a_crash(self):
+        b = run(BENCH_OUT.replace("IN conv/std_ss/list.A t1",
+                                  "IN conv/std_ss/list.A t2")
+                .replace("IN asm/gvs/list.B g1", "IN asm/gvs/list.B g2"))
+        runs = [(s, i, run() if s == "A" else b)
+                for i in range(1, 4) for s in "AB"]
+        args = Namespace(pairs=3, confirm_pairs=6, case_threshold=CT,
+                         workload_threshold=WT)
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(devcompare, "bench_pairs",
+                                  lambda *a: runs):
+            t = devcompare.measure_simplifier({}, Path(d), args)
+        self.assertEqual(t["problems"], ["no case left to time: all 2 "
+                                         "cases differ between runs"])
+        self.assertEqual(timing_outcome(t), (False, True))
+
 
 class PairScheduling(unittest.TestCase):
     def test_processes_of_a_pair_start_together(self):

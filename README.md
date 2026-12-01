@@ -52,10 +52,22 @@ on one input, with a stable ID `<workload>/<input>`, e.g.
 
 Statements are eight theorems per theory, spread evenly by name, from
 `bool`, `list`, `rich_list`, `arithmetic`, `pair`, `pred_set`, `option`,
-`integer` and `real`.  Only APIs present on develop are used.  The `proof/`
-cases are calls made in real proofs; all others are generated from
-theorem statements.  A replayed proof runs in today's fully loaded
-context, so its simpset is not exactly the one the script saw.
+`integer` and `real`.  Only APIs present on develop are used.  Three
+kinds of input:
+
+- real proofs: each `proof/` case times one whole proof's tactic, i.e.
+  every simplifier call the script makes there, with its own rewrite
+  lists, simpsets and the assumptions that arise.  A replayed proof runs
+  in today's fully loaded context, so its simpset is not exactly the one
+  the script saw;
+- generated: the `conv/`, `rule/`, `goal/`, `thms/`, `asm/`, `ind/` and
+  `heavy/` cases turn theorem statements into terms and goals;
+- hand-written: the `corpus/` cases use the corpus's terms and goals.
+
+A case's input, compared A against B, includes the theorems its call is
+given (the rewrite list, or the lemmas a replayed proof names), so a
+changed lemma takes the case out of the timing instead of timing two
+different calls.
 
 What one timing covers, in CPU seconds (user + system, garbage collection
 included) of a HOL process run with `--gcthreads 1`:
@@ -128,7 +140,8 @@ not flagged.  A flagged case reads `` `corpus/SIMP_CONV-srw/mod_add`
 confirmation x1.157 (1.125 1.319 ...) ``: slower in every pair of both
 rounds, by a median above 10%.
 
-Checked on develop `fbf76579b5`, by the full entry point:
+Checked on develop `fbf76579b5`, by the full entry point, with this
+checker at `326c554`:
 
 - A against itself: exit 0.  One case of 1196 was flagged on screening
   and cleared on confirmation (x1.005); no workload was flagged; the

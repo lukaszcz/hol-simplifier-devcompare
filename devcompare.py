@@ -536,6 +536,11 @@ def measure_simplifier(clones: dict[str, Path], report: Path, args) -> dict:
     # computations: it is reported by parity and kept out of the timing.
     excluded = frozenset(c for v in result["parity"].values() for c in v)
     result["excluded"] = sorted(excluded)
+    if excluded >= set(expected):
+        problems.append(f"no case left to time: all {len(expected)} cases "
+                        "differ between runs")
+        log(f"  timing incomplete: {problems[-1]}")
+        return result
     screen = compare_timings(timing_samples(runs, excluded),
                              args.case_threshold, args.workload_threshold)
     result["screen"] = screen
@@ -831,7 +836,8 @@ def timing_section(t: dict, s: dict) -> list[str]:
         L.append("")
     counts: dict[str, Counter] = {}
     for c, k in t["kinds"].items():
-        counts.setdefault(workload(c), Counter())[k] += 1
+        if c in t["screen"]["cases"]:     # not left out by parity
+            counts.setdefault(workload(c), Counter())[k] += 1
     L += ["Workloads (CPU of one call of each of the workload's cases, summed; "
           "outcomes of its calls):", "",
           "| workload | cases | outcomes | A ms | B ms | B/A median | "

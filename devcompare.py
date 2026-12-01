@@ -51,6 +51,7 @@ import argparse
 import concurrent.futures as cf
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -292,6 +293,7 @@ class BenchRun:
     seconds: dict[str, float] = field(default_factory=dict)
     inputs: dict[str, str] = field(default_factory=dict)
     outcomes: dict[str, str] = field(default_factory=dict)
+    after: dict[str, str] = field(default_factory=dict)
     last_begun: str | None = None
     errors: list[str] = field(default_factory=list)
 
@@ -300,7 +302,8 @@ def parse_bench(text: str, exit: int) -> BenchRun:
     """Read bench.sml's output.  The run is complete only if the process
     exited 0, printed DONE with the number of cases it timed, every timed
     case has its IN and OUT, and no line was malformed or reported a timed
-    call taking a different path from the untimed one (PATH)."""
+    call taking another path than the untimed one (PATH), and the outcome
+    of an untimed call after the timed ones (AFTER) is the first one's."""
     r = BenchRun(exit=exit, complete=False)
     done = None
     for line in text.splitlines():
@@ -314,21 +317,31 @@ def parse_bench(text: str, exit: int) -> BenchRun:
             elif tag == "OUT":
                 cid, _, val = rest.partition(" ")
                 r.outcomes[cid] = normalise(val)
+            elif tag == "AFTER":
+                cid, _, val = rest.partition(" ")
+                r.after[cid] = normalise(val)
             elif tag == "TIME":
                 cid, n, cpu = rest.split(" ")
-                r.seconds[cid] = float(cpu) / int(n)
+                n, cpu = int(n), float(cpu)
+                if not (n > 0 and math.isfinite(cpu) and cpu > 0):
+                    raise ValueError(line)
+                r.seconds[cid] = cpu / n
             elif tag == "PATH":
-                r.errors.append(f"timed calls of {rest} took a different "
-                                "path from the untimed call")
+                r.errors.append(f"timed calls of {rest} took another path "
+                                "than the untimed call")
             elif tag == "DONE":
                 done = int(rest)
-        except (ValueError, ZeroDivisionError):
+        except ValueError:
             r.errors.append(f"malformed line: {line[:80]!r}")
-    unpaired = [c for c in r.seconds
-                if c not in r.inputs or c not in r.outcomes]
+    unpaired = [c for c in r.seconds if c not in r.inputs
+                or c not in r.outcomes or c not in r.after]
     if unpaired:
-        r.errors.append(f"{len(unpaired)} timed cases without IN or OUT, "
-                        f"e.g. {unpaired[0]}")
+        r.errors.append(f"{len(unpaired)} timed cases without IN, OUT or "
+                        f"AFTER, e.g. {unpaired[0]}")
+    changed = [c for c in r.after if r.after[c] != r.outcomes.get(c)]
+    if changed:
+        r.errors.append(f"{len(changed)} cases whose outcome after the "
+                        f"timed calls differs, e.g. {changed[0]}")
     r.complete = (exit == 0 and not r.errors
                   and done == len(r.seconds) > 0)
     return r
@@ -376,18 +389,20 @@ def run_problems(runs: list[tuple[str, int, BenchRun]],
 
 
 def parity(runs: list[tuple[str, int, BenchRun]]) -> dict:
-    """Compare inputs and outcomes: cases whose outcome varies between runs
-    of one side are nondeterministic; otherwise A and B must agree."""
-    first = {s: next(r for side, _, r in runs if side == s) for s in "AB"}
-    ids = sorted(first["A"].seconds)
+    """Compare inputs and outcomes: a case whose outcome varies between A's
+    own runs is nondeterministic; otherwise every B run must give A's
+    outcome."""
+    ref = next(r for side, _, r in runs if side == "A")
+    ids = sorted(ref.seconds)
     nondet, differing, inputs = [], [], []
     for c in ids:
-        if any(r.inputs.get(c) != first["A"].inputs.get(c) for _, _, r in runs):
+        if any(r.inputs.get(c) != ref.inputs.get(c) for _, _, r in runs):
             inputs.append(c)
-        elif any(r.outcomes.get(c) != first[side].outcomes.get(c)
-                 for side, _, r in runs):
+        elif any(r.outcomes.get(c) != ref.outcomes.get(c)
+                 for side, _, r in runs if side == "A"):
             nondet.append(c)
-        elif first["A"].outcomes.get(c) != first["B"].outcomes.get(c):
+        elif any(r.outcomes.get(c) != ref.outcomes.get(c)
+                 for side, _, r in runs if side == "B"):
             differing.append(c)
     return {"input_differs": inputs, "outcome_differs": differing,
             "nondeterministic": nondet}
@@ -529,6 +544,13 @@ def measure_simplifier(clones: dict[str, Path], report: Path, args) -> dict:
               "kinds": {c: outcome_kind(o) for c, o in
                         next(r for s, _, r in runs if s == "A")
                         .outcomes.items()}}
+    # A proof/ case is meant to replay a real proof; one that no longer
+    # closes on A times something else and is reported.
+    result["unproved_replays"] = sorted(
+        c for c, k in result["kinds"].items()
+        if workload(c) == "proof" and k != "proved")
+    if result["unproved_replays"]:
+        log(f"  proof replays not proved on A: {result['unproved_replays']}")
     if problems:
         log(f"  timing incomplete: {problems[0]}")
         return result
@@ -815,10 +837,15 @@ def timing_section(t: dict, s: dict) -> list[str]:
     if par:
         L += [f"- outcome differs A vs B: **{len(par['outcome_differs'])}**; "
               f"input differs: **{len(par['input_differs'])}**; "
-              f"nondeterministic: {len(par['nondeterministic'])}; all "
+              f"nondeterministic (A vs A): {len(par['nondeterministic'])}; all "
               f"these are left out of the timing"]
         L += [f"  - `{c}`" for c in par["outcome_differs"][:50] +
               par["input_differs"][:50]]
+        L.append("")
+    if t.get("unproved_replays"):
+        L += ["Proof replays that do not close on A (timed, but not the "
+              "original proof):", ""]
+        L += [f"- `{c}`" for c in t["unproved_replays"]]
         L.append("")
     if "screen" not in t:
         return L

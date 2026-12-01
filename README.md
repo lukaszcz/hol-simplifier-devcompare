@@ -104,8 +104,9 @@ like the others.
   threshold but with some pair not slower is **noisy**; the rest are
   **cleared**.
 - Every process must exit 0, print a well-formed input, outcome and time
-  for every case and end with `DONE`; and every timed call must take the
-  untimed call's path (raise an exception exactly when it did).  A
+  for every case and end with `DONE`; every timed call must take the
+  untimed call's path (raise an exception exactly when it did), and one
+  more untimed call after them must give the same outcome.  A
   missing, partial, malformed or crashed run, a case without a time, a
   confirmation run whose inputs or outcomes differ from screening's, or
   a noisy or failed confirmation makes the result inconclusive.

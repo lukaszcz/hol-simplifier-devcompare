@@ -26,6 +26,8 @@
      PATH <id>              instead of TIME: a timed call raised an
                             exception when the untimed one did not, or the
                             reverse
+     AFTER <id> <outcome>   the outcome of one more untimed call after the
+                            timed ones, which must equal OUT's
      DONE <cases>           after the last case
 
    Environment: DEVCMP_BENCH_ONLY names a file of case IDs (one per line) to
@@ -456,7 +458,8 @@ val _ = List.app
                in if same then
                     out ("TIME " ^ id ^ " " ^ Int.toString n ^ " " ^
                          Real.fmt (StringCvt.FIX (SOME 6)) t)
-                  else out ("PATH " ^ id)
+                  else out ("PATH " ^ id);
+                  out ("AFTER " ^ id ^ " " ^ one_line (run ()))
                end))
           selected
 val _ = out ("DONE " ^ Int.toString (length selected))

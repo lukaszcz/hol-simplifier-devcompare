@@ -168,10 +168,12 @@ BENCH_OUT = """BEGIN conv/std_ss/list.A
 IN conv/std_ss/list.A t1
 OUT conv/std_ss/list.A |- %%genvar%%3 = T
 TIME conv/std_ss/list.A 8 0.032
+AFTER conv/std_ss/list.A |- %%genvar%%5 = T
 BEGIN asm/gvs/list.B
 IN asm/gvs/list.B g1
 OUT asm/gvs/list.B GOALS 0  THM |- p
 TIME asm/gvs/list.B 1 0.5
+AFTER asm/gvs/list.B GOALS 0  THM |- p
 DONE 2
 """
 
@@ -219,11 +221,25 @@ class BenchRuns(unittest.TestCase):
         self.assertEqual(p["outcome_differs"], ["asm/gvs/list.B"])
         self.assertEqual(p["nondeterministic"], [])
 
-    def test_outcome_varying_within_a_side_is_nondeterministic(self):
+    def test_outcome_varying_between_a_runs_is_nondeterministic(self):
         a2 = run(BENCH_OUT.replace("THM |- p", "THM |- q"))
         p = parity([("A", 1, run()), ("A", 2, a2), ("B", 1, run())])
         self.assertEqual(p["nondeterministic"], ["asm/gvs/list.B"])
         self.assertEqual(p["outcome_differs"], [])
+
+    def test_b_varying_away_from_a_stable_a_is_a_behaviour_difference(self):
+        b1 = run(BENCH_OUT.replace("THM |- p", "THM |- q"))
+        b2 = run(BENCH_OUT.replace("THM |- p", "THM |- r"))
+        p = parity([("A", 1, run()), ("B", 1, b1), ("A", 2, run()),
+                    ("B", 2, b2)])
+        self.assertEqual(p["outcome_differs"], ["asm/gvs/list.B"])
+        self.assertEqual(p["nondeterministic"], [])
+
+    def test_one_b_run_differing_is_a_behaviour_difference(self):
+        b2 = run(BENCH_OUT.replace("THM |- p", "THM |- q"))
+        p = parity([("A", 1, run()), ("B", 1, run()), ("A", 2, run()),
+                    ("B", 2, b2)])
+        self.assertEqual(p["outcome_differs"], ["asm/gvs/list.B"])
 
     def test_different_input_is_reported(self):
         b = run(BENCH_OUT.replace("IN conv/std_ss/list.A t1",
@@ -239,12 +255,26 @@ class BenchRuns(unittest.TestCase):
         self.assertTrue(any("malformed line" in p for p in
                             run_problems([("A", 1, r)], self.EXPECTED)))
 
+    def test_non_positive_or_infinite_time_is_malformed(self):
+        for bad in ("TIME asm/gvs/list.B -1 -0.5", "TIME asm/gvs/list.B 1 inf",
+                    "TIME asm/gvs/list.B 0 0.5", "TIME asm/gvs/list.B 1 nan"):
+            r = run(BENCH_OUT.replace("TIME asm/gvs/list.B 1 0.5", bad))
+            self.assertFalse(r.complete, bad)
+            self.assertTrue(any("malformed line" in e for e in r.errors), bad)
+
+    def test_outcome_changed_after_the_timed_calls_is_a_problem(self):
+        r = run(BENCH_OUT.replace("AFTER asm/gvs/list.B GOALS 0  THM |- p",
+                                  "AFTER asm/gvs/list.B EXN UNCHANGED"))
+        self.assertFalse(r.complete)
+        self.assertEqual(r.errors, ["1 cases whose outcome after the timed "
+                                    "calls differs, e.g. asm/gvs/list.B"])
+
     def test_timed_case_without_outcome_is_incomplete(self):
         r = run(BENCH_OUT.replace("OUT asm/gvs/list.B GOALS 0  THM |- p\n",
                                   ""))
         self.assertFalse(r.complete)
-        self.assertIn("A pair 1: 1 timed cases without IN or OUT, e.g. "
-                      "asm/gvs/list.B",
+        self.assertIn("A pair 1: 1 timed cases without IN, OUT or AFTER, "
+                      "e.g. asm/gvs/list.B",
                       run_problems([("A", 1, r)], self.EXPECTED))
 
     def test_timed_calls_on_another_path_are_a_problem(self):
@@ -252,8 +282,8 @@ class BenchRuns(unittest.TestCase):
                                   "PATH asm/gvs/list.B").replace("DONE 2",
                                                                  "DONE 1"))
         self.assertFalse(r.complete)
-        self.assertIn("A pair 1: timed calls of asm/gvs/list.B took a "
-                      "different path from the untimed call",
+        self.assertIn("A pair 1: timed calls of asm/gvs/list.B took another "
+                      "path than the untimed call",
                       run_problems([("A", 1, r)], ["conv/std_ss/list.A"]))
 
     def test_cases_failing_parity_are_left_out_of_the_timing(self):
@@ -286,6 +316,22 @@ class BenchRuns(unittest.TestCase):
         self.assertEqual(t["problems"], ["no case left to time: all 2 "
                                          "cases differ between runs"])
         self.assertEqual(timing_outcome(t), (False, True))
+
+    def test_proof_replay_left_open_on_a_is_reported(self):
+        text = BENCH_OUT.replace("DONE 2", "") + (
+            "BEGIN proof/list.C\nIN proof/list.C g\n"
+            "OUT proof/list.C GOALS 1 x THM |- c\n"
+            "TIME proof/list.C 1 0.5\nAFTER proof/list.C GOALS 1 x THM |- c\n"
+            "DONE 3\n")
+        runs = [(s, i, run(text)) for i in range(1, 4) for s in "AB"]
+        args = Namespace(pairs=3, confirm_pairs=6, case_threshold=CT,
+                         workload_threshold=WT)
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(devcompare, "bench_pairs",
+                                  lambda *a: runs):
+            t = devcompare.measure_simplifier({}, Path(d), args)
+        self.assertEqual(t["unproved_replays"], ["proof/list.C"])
+        self.assertEqual(t["problems"], [])
 
 
 class PairScheduling(unittest.TestCase):

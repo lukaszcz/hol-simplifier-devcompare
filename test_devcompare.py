@@ -1,12 +1,18 @@
 """Tests for devcompare: python3 -m unittest"""
 
 import random
+import tempfile
+import threading
+import time
 import unittest
+from argparse import Namespace
 from pathlib import Path
+from unittest import mock
 
+import devcompare
 from devcompare import (BenchRun, classify_dump, compare_timings,
-                        parse_bench, parity, run_problems, timing_outcome,
-                        to_confirm, verdicts)
+                        parse_bench, parity, path_changes, run_problems,
+                        timing_outcome, timing_samples, to_confirm, verdicts)
 
 KEY = "src/marker/marker"
 DATA = Path(__file__).resolve().parent / "testdata"
@@ -224,6 +230,68 @@ class BenchRuns(unittest.TestCase):
                                   "IN conv/std_ss/list.A t2"))
         p = parity([("A", 1, run()), ("B", 1, b)])
         self.assertEqual(p["input_differs"], ["conv/std_ss/list.A"])
+
+    def test_malformed_line_is_a_problem_not_a_crash(self):
+        r = run(BENCH_OUT.replace("TIME asm/gvs/list.B 1 0.5",
+                                  "TIME asm/gvs/list.B 1 0."
+                                  "\nTIME asm/gvs/list.B 1"))
+        self.assertFalse(r.complete)
+        self.assertTrue(any("malformed line" in p for p in
+                            run_problems([("A", 1, r)], self.EXPECTED)))
+
+    def test_timed_case_without_outcome_is_incomplete(self):
+        r = run(BENCH_OUT.replace("OUT asm/gvs/list.B GOALS 0  THM |- p\n",
+                                  ""))
+        self.assertFalse(r.complete)
+        self.assertIn("A pair 1: 1 timed cases without IN or OUT, e.g. "
+                      "asm/gvs/list.B",
+                      run_problems([("A", 1, r)], self.EXPECTED))
+
+    def test_timed_calls_on_another_path_are_a_problem(self):
+        r = run(BENCH_OUT.replace("TIME asm/gvs/list.B 1 0.5",
+                                  "PATH asm/gvs/list.B").replace("DONE 2",
+                                                                 "DONE 1"))
+        self.assertFalse(r.complete)
+        self.assertIn("A pair 1: timed calls of asm/gvs/list.B took a "
+                      "different path from the untimed call",
+                      run_problems([("A", 1, r)], ["conv/std_ss/list.A"]))
+
+    def test_cases_failing_parity_are_left_out_of_the_timing(self):
+        b = run(BENCH_OUT.replace("GOALS 0  THM |- p", "GOALS 1 x"))
+        runs = [("A", 1, run()), ("B", 1, b)]
+        excluded = {c for v in parity(runs).values() for c in v}
+        (a1, b1), = timing_samples(runs, excluded)
+        self.assertEqual(set(a1), {"conv/std_ss/list.A"})
+        self.assertEqual(set(b1), {"conv/std_ss/list.A"})
+
+    def test_confirmation_outcome_change_is_found(self):
+        changed = run(BENCH_OUT.replace("THM |- p", "THM |- q"))
+        self.assertEqual(path_changes([("B", 1, changed)], run()),
+                         ["asm/gvs/list.B"])
+        self.assertEqual(path_changes([("A", 1, run()), ("B", 1, run())],
+                                      run()), [])
+
+
+class PairScheduling(unittest.TestCase):
+    def test_processes_of_a_pair_start_together(self):
+        starts, lock = {}, threading.Lock()
+
+        def fake_run_bench(clone, side, outfile, only, args):
+            with lock:
+                starts[outfile.stem] = time.monotonic()
+            time.sleep(0.05 if side == "A" else 0.15)
+            return run()
+
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(devcompare, "run_bench", fake_run_bench):
+            runs = devcompare.bench_pairs({"A": None, "B": None}, 4, Path(d),
+                                          None, Namespace(jobs=3))
+        self.assertEqual(len(runs), 8)
+        for i in range(1, 5):
+            self.assertLess(abs(starts[f"A{i}"] - starts[f"B{i}"]), 0.04)
+        # --jobs 3 runs one pair at a time: pair i+1 starts after pair i.
+        for i in range(1, 4):
+            self.assertGreater(starts[f"A{i + 1}"], starts[f"B{i}"] + 0.1)
 
 
 if __name__ == "__main__":

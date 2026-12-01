@@ -23,6 +23,9 @@
      OUT <id> <outcome>     the outcome of the untimed call
      TIME <id> <n> <cpu>    CPU seconds (user + system, GC included) for the
                             last batch of n calls
+     PATH <id>              instead of TIME: a timed call raised an
+                            exception when the untimed one did not, or the
+                            reverse
      DONE <cases>           after the last case
 
    Environment: DEVCMP_BENCH_ONLY names a file of case IDs (one per line) to
@@ -46,12 +49,13 @@ fun exn_out e = "EXN " ^ Feedback.exn_to_string e
    --------------------------------------------------------------------- *)
 datatype bench_case =
   Case of {id : string, input : string, run : unit -> string,
-           call : unit -> unit}
+           call : unit -> bool}
 val cases = ref ([] : bench_case list)
 fun add id input (f : unit -> 'a) (show : 'a -> string) =
   cases := Case {id = id, input = input,
                  run = fn () => show (f ()) handle e => exn_out e,
-                 call = fn () => ignore (f ()) handle _ => ()} :: !cases
+                 call = fn () => (ignore (f ()); false) handle _ => true}
+    :: !cases
 
 val ctxt = Context.snapshot ()
 fun conv id (mk : unit -> conv) t = add id (term_out t) (fn () => mk () t) thm_out
@@ -363,14 +367,19 @@ val target =
 val timer = Timer.startCPUTimer ()
 fun cpu () = let val {usr, sys} = Timer.checkCPUTimer timer
              in Time.toReal usr + Time.toReal sys end
-fun repeat 0 _ = ()
-  | repeat n f = (f (); repeat (n - 1) f)
-fun batch call =
+(* repeat n call raised: run call n times; true if each call raised an
+   exception exactly when `raised` says (the warm-up's path). *)
+fun repeat 0 _ _ = true
+  | repeat n call raised =
+    let val same = call () = raised
+    in repeat (n - 1) call raised andalso same end
+fun batch call raised =
   let
     fun go n = let val t0 = cpu ()
-                   val () = repeat n call
+                   val same = repeat n call raised
                    val t = cpu () - t0
-               in if t >= target then (n, t) else go (2 * n) end
+               in if t >= target orelse not same then (n, t, same)
+                  else go (2 * n) end
   in go 1 end
 
 val _ = PolyML.fullGC ()
@@ -378,10 +387,14 @@ val _ = List.app
           (fn Case {id, input, run, call} =>
               (out ("BEGIN " ^ id);
                out ("IN " ^ id ^ " " ^ one_line input);
-               out ("OUT " ^ id ^ " " ^ one_line (run ()));
-               let val (n, t) = batch call
-               in out ("TIME " ^ id ^ " " ^ Int.toString n ^ " " ^
-                       Real.fmt (StringCvt.FIX (SOME 6)) t)
+               let val outcome = run ()
+                   val raised = String.isPrefix "EXN " outcome
+                   val _ = out ("OUT " ^ id ^ " " ^ one_line outcome)
+                   val (n, t, same) = batch call raised
+               in if same then
+                    out ("TIME " ^ id ^ " " ^ Int.toString n ^ " " ^
+                         Real.fmt (StringCvt.FIX (SOME 6)) t)
+                  else out ("PATH " ^ id)
                end))
           selected
 val _ = out ("DONE " ^ Int.toString (length selected))

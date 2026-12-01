@@ -25,7 +25,9 @@ Behaviour:
     exception messages, trace output -- are printed and diffed.  A is run
     twice; lines that differ between A's own runs are reported as
     nondeterministic and excluded;
-  * the outcome of every benchmark case below, A against B.
+  * the outcome of every benchmark case below, A against B; a case whose
+    input or outcome differs between any two runs is left out of the
+    timing.
 
 Simplifier speed: bench.sml times simplifier calls (conversions, rules and
 tactics, each with its simpset and rewrite list) on fixed inputs in the
@@ -291,29 +293,44 @@ class BenchRun:
     inputs: dict[str, str] = field(default_factory=dict)
     outcomes: dict[str, str] = field(default_factory=dict)
     last_begun: str | None = None
+    errors: list[str] = field(default_factory=list)
 
 
 def parse_bench(text: str, exit: int) -> BenchRun:
     """Read bench.sml's output.  The run is complete only if the process
-    exited 0 and printed DONE with the number of cases it timed."""
+    exited 0, printed DONE with the number of cases it timed, every timed
+    case has its IN and OUT, and no line was malformed or reported a timed
+    call taking a different path from the untimed one (PATH)."""
     r = BenchRun(exit=exit, complete=False)
     done = None
     for line in text.splitlines():
         tag, _, rest = line.partition(" ")
-        if tag == "BEGIN":
-            r.last_begun = rest
-        elif tag == "IN":
-            cid, _, val = rest.partition(" ")
-            r.inputs[cid] = normalise(val)
-        elif tag == "OUT":
-            cid, _, val = rest.partition(" ")
-            r.outcomes[cid] = normalise(val)
-        elif tag == "TIME":
-            cid, n, cpu = rest.split(" ")
-            r.seconds[cid] = float(cpu) / int(n)
-        elif tag == "DONE":
-            done = int(rest)
-    r.complete = exit == 0 and done == len(r.seconds) > 0
+        try:
+            if tag == "BEGIN":
+                r.last_begun = rest
+            elif tag == "IN":
+                cid, _, val = rest.partition(" ")
+                r.inputs[cid] = normalise(val)
+            elif tag == "OUT":
+                cid, _, val = rest.partition(" ")
+                r.outcomes[cid] = normalise(val)
+            elif tag == "TIME":
+                cid, n, cpu = rest.split(" ")
+                r.seconds[cid] = float(cpu) / int(n)
+            elif tag == "PATH":
+                r.errors.append(f"timed calls of {rest} took a different "
+                                "path from the untimed call")
+            elif tag == "DONE":
+                done = int(rest)
+        except (ValueError, ZeroDivisionError):
+            r.errors.append(f"malformed line: {line[:80]!r}")
+    unpaired = [c for c in r.seconds
+                if c not in r.inputs or c not in r.outcomes]
+    if unpaired:
+        r.errors.append(f"{len(unpaired)} timed cases without IN or OUT, "
+                        f"e.g. {unpaired[0]}")
+    r.complete = (exit == 0 and not r.errors
+                  and done == len(r.seconds) > 0)
     return r
 
 
@@ -343,6 +360,7 @@ def run_problems(runs: list[tuple[str, int, BenchRun]],
         if not r.complete:
             problems.append(f"{name}: incomplete (exit {r.exit}, last case "
                             f"begun {r.last_begun})")
+        problems.extend(f"{name}: {e}" for e in r.errors)
         missing = want - set(r.seconds)
         extra = set(r.seconds) - want
         if missing:
@@ -361,7 +379,7 @@ def parity(runs: list[tuple[str, int, BenchRun]]) -> dict:
     """Compare inputs and outcomes: cases whose outcome varies between runs
     of one side are nondeterministic; otherwise A and B must agree."""
     first = {s: next(r for side, _, r in runs if side == s) for s in "AB"}
-    ids = sorted(first["A"].outcomes)
+    ids = sorted(first["A"].seconds)
     nondet, differing, inputs = [], [], []
     for c in ids:
         if any(r.inputs.get(c) != first["A"].inputs.get(c) for _, _, r in runs):
@@ -369,7 +387,7 @@ def parity(runs: list[tuple[str, int, BenchRun]]) -> dict:
         elif any(r.outcomes.get(c) != first[side].outcomes.get(c)
                  for side, _, r in runs):
             nondet.append(c)
-        elif first["A"].outcomes[c] != first["B"].outcomes.get(c):
+        elif first["A"].outcomes.get(c) != first["B"].outcomes.get(c):
             differing.append(c)
     return {"input_differs": inputs, "outcome_differs": differing,
             "nondeterministic": nondet}
@@ -460,25 +478,42 @@ def run_bench(clone: Path, side: str, outfile: Path, only: Path | None,
 def bench_pairs(clones: dict[str, Path], npairs: int, outdir: Path,
                 only: list[str] | None, args) -> list[tuple[str, int, BenchRun]]:
     """Run npairs pairs of fresh A and B benchmark processes, the two of a
-    pair at the same time, up to --jobs processes at once."""
+    pair started together, up to --jobs processes (--jobs // 2 pairs, at
+    least one) at once."""
     outdir.mkdir(parents=True, exist_ok=True)
     only_file = None
     if only is not None:
         only_file = outdir / "cases.txt"
         only_file.write_text("".join(c + "\n" for c in only))
-    jobs = [(s, i) for i in range(1, npairs + 1)
-            for s in (("A", "B") if i % 2 else ("B", "A"))]
-    with cf.ThreadPoolExecutor(max(2, args.jobs)) as ex:
-        futs = [(s, i, ex.submit(run_bench, clones[s], s,
-                                 outdir / f"{s}{i}.out", only_file, args))
-                for s, i in jobs]
-        return sorted((s, i, f.result()) for s, i, f in futs)
+    def pair(i: int) -> list[tuple[str, int, BenchRun]]:
+        # Both processes start together; the first submitted alternates.
+        order = ("A", "B") if i % 2 else ("B", "A")
+        with cf.ThreadPoolExecutor(2) as two:
+            futs = [(s, two.submit(run_bench, clones[s], s,
+                                   outdir / f"{s}{i}.out", only_file, args))
+                    for s in order]
+            return [(s, i, f.result()) for s, f in futs]
+
+    with cf.ThreadPoolExecutor(max(1, args.jobs // 2)) as ex:
+        done = list(ex.map(pair, range(1, npairs + 1)))
+    return sorted(x for p in done for x in p)
 
 
-def timing_samples(runs) -> list[tuple[dict[str, float], dict[str, float]]]:
-    by = {(s, i): r.seconds for s, i, r in runs}
+def timing_samples(runs, exclude=frozenset()
+                   ) -> list[tuple[dict[str, float], dict[str, float]]]:
+    """[(A seconds, B seconds)] per pair, without the cases in exclude."""
+    by = {(s, i): {c: t for c, t in r.seconds.items() if c not in exclude}
+          for s, i, r in runs}
     n = max(i for _, i, _ in runs)
     return [(by[("A", i)], by[("B", i)]) for i in range(1, n + 1)]
+
+
+def path_changes(runs, reference: BenchRun) -> list[str]:
+    """Cases of confirmation runs whose input or outcome is not the one the
+    screening runs had."""
+    return sorted({c for _, _, r in runs for c in r.seconds
+                   if r.inputs.get(c) != reference.inputs.get(c)
+                   or r.outcomes.get(c) != reference.outcomes.get(c)})
 
 
 def measure_simplifier(clones: dict[str, Path], report: Path, args) -> dict:
@@ -497,8 +532,12 @@ def measure_simplifier(clones: dict[str, Path], report: Path, args) -> dict:
     if problems:
         log(f"  timing incomplete: {problems[0]}")
         return result
-    screen = compare_timings(timing_samples(runs), args.case_threshold,
-                             args.workload_threshold)
+    # A case whose input or outcome differs between runs times different
+    # computations: it is reported by parity and kept out of the timing.
+    excluded = frozenset(c for v in result["parity"].values() for c in v)
+    result["excluded"] = sorted(excluded)
+    screen = compare_timings(timing_samples(runs, excluded),
+                             args.case_threshold, args.workload_threshold)
     result["screen"] = screen
     confirm_ids = to_confirm(screen)
     confirm = None
@@ -508,6 +547,12 @@ def measure_simplifier(clones: dict[str, Path], report: Path, args) -> dict:
         cruns = bench_pairs(clones, args.confirm_pairs,
                             report / "bench" / "confirm", confirm_ids, args)
         cproblems = run_problems(cruns, confirm_ids)
+        if not cproblems:
+            reference = next(r for s, _, r in runs if s == "A")
+            changed = path_changes(cruns, reference)
+            if changed:
+                cproblems = [f"{len(changed)} cases with another input or "
+                             f"outcome than in screening, e.g. {changed[0]}"]
         if cproblems:
             problems.extend(f"confirmation: {p}" for p in cproblems)
         else:
@@ -765,7 +810,8 @@ def timing_section(t: dict, s: dict) -> list[str]:
     if par:
         L += [f"- outcome differs A vs B: **{len(par['outcome_differs'])}**; "
               f"input differs: **{len(par['input_differs'])}**; "
-              f"nondeterministic (excluded): {len(par['nondeterministic'])}"]
+              f"nondeterministic: {len(par['nondeterministic'])}; all "
+              f"these are left out of the timing"]
         L += [f"  - `{c}`" for c in par["outcome_differs"][:50] +
               par["input_differs"][:50]]
         L.append("")

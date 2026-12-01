@@ -27,7 +27,10 @@ slower?  Usage, from a worktree:
 - `corpus.sml` (ordinary simp/tactic/decision-procedure calls on the terms
   and goals in `corpus-inputs.sml`) is run on both sides and diffed, with A
   run twice to exclude nondeterministic output.
-- Every benchmark case's outcome (below) must be the same on A and B.
+- Every benchmark case's outcome (below) must be the same on A and B.  A
+  case whose input or outcome differs between any two runs is reported
+  and left out of the timing, since its times are of different
+  computations.
 
 ## Simplifier speed
 
@@ -60,8 +63,8 @@ included) of a HOL process run with `--gcthreads 1`:
 - building the conversion or tactic from its simpset and theorem list, as
   a proof script does at each use (`simp [th]` adds `th` to the simpset);
 - applying it to the input;
-- for tactics, applying the validation to the residual goals to get the
-  theorem.
+- for tactics, closing each residual goal with `mk_thm` and applying the
+  validation to get the theorem, as a finished proof would.
 
 Loading, parsing the inputs, printing and comparing outcomes are outside
 it.  Each case is run once untimed (warm-up; its outcome is the one
@@ -73,23 +76,27 @@ like the others.
 ## How a regression is decided
 
 - `--pairs` (5) pairs of fresh A and B processes each run the whole suite;
-  the two processes of a pair run at the same time, so they share the
-  box's load.  Each pair gives one B/A ratio per case.
+  the two processes of a pair start together, so they share the box's
+  load; `--jobs` / 2 pairs run at once.  Each pair gives one B/A ratio
+  per case.
 - A case is flagged when its median ratio is above 1.10
   (`--case-threshold`) and every pair's ratio is above 1.  A workload
-  (the CPU of one call of each of its cases, summed, in each process) and the whole suite (`*`)
-  are flagged at 1.03 (`--workload-threshold`), so a small slowdown spread
-  over many calls is caught even when no single call crosses 10%.
-  Summing by CPU weights a workload by its expensive calls, so microsecond
-  calls don't dominate it.
+  (the CPU of one call of each of its cases, summed, in each process) and
+  the whole suite (`*`) are flagged at 1.03 (`--workload-threshold`), so
+  a small slowdown spread over many calls is caught even when no single
+  call crosses 10%.  Summing by CPU weights a workload by its expensive
+  calls, so microsecond calls don't dominate it.
 - Flagged cases, and every case of a flagged workload, run again alone in
   `--confirm-pairs` (10) fresh pairs.  A case or workload flagged again by
   the same rule is a **regression**; one whose median is still above the
   threshold but with some pair not slower is **noisy**; the rest are
   **cleared**.
-- Every process must exit 0, time every case and end with `DONE`; a
-  missing, partial or crashed run, a case without a time, or a noisy or
-  failed confirmation makes the result inconclusive.
+- Every process must exit 0, print a well-formed input, outcome and time
+  for every case and end with `DONE`; and every timed call must take the
+  untimed call's path (raise an exception exactly when it did).  A
+  missing, partial, malformed or crashed run, a case without a time, a
+  confirmation run whose inputs or outcomes differ from screening's, or
+  a noisy or failed confirmation makes the result inconclusive.
 
 ## Exit status and report
 

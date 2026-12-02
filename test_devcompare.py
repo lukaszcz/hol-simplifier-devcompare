@@ -796,7 +796,8 @@ class BuildPool(unittest.TestCase):
                 g(c, "commit", "-qm", text, "--date=2000-01-01T00:00Z")
 
             clones = [work / n for n in
-                      ("ok", "moved", "edited", "missing", "no-execute")]
+                      ("ok", "moved", "edited", "missing", "no-execute",
+                       "no-search")]
             clones += [Path(d) / "elsewhere", work]
             for c in clones:
                 c.mkdir(exist_ok=True)
@@ -825,9 +826,15 @@ class BuildPool(unittest.TestCase):
                 hol.chmod(0o755)
             (work / "missing" / "bin" / "hol").unlink()
             (work / "no-execute" / "bin" / "hol").chmod(0o644)
-            plan = devcompare.plan_builds(
-                Namespace(work=work, base_builds=2, head_builds=0),
-                {"A": sha, "B": sha}, seq)
+            no_search = work / "no-search" / "bin"
+            (no_search / "hol").chmod(0o644)
+            no_search.chmod(0)
+            try:
+                plan = devcompare.plan_builds(
+                    Namespace(work=work, base_builds=2, head_builds=0),
+                    {"A": sha, "B": sha}, seq)
+            finally:
+                no_search.chmod(0o755)
         self.assertEqual([(l, p.name, r) for l, _, p, r in plan],
                          [("A1", "ok", True),
                           ("A2", f"{sha[:12]}-1", False)])

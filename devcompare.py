@@ -164,7 +164,7 @@ def reusable(d: Path) -> bool:
     if d.is_symlink() or m.is_symlink() or not m.is_file():
         return False
     hol = d / "bin" / "hol"
-    if not hol.is_file() or not os.access(hol, os.X_OK):
+    if not os.access(hol, os.X_OK) or not hol.is_file():
         return False
     try:
         return (Path(git(d, "rev-parse", "--show-toplevel")) == d.resolve()
@@ -1160,7 +1160,7 @@ def main():
     for f in ("summary.json", "timing.json", "timing-cases.csv", "REPORT.md",
               "corpus.diff", "corpus-A.out", "corpus-B.out"):
         (report / f).unlink(missing_ok=True)
-    if (args.seq is None or not report_seq.is_file() or
+    if (args.seq is None or not os.access(report_seq, os.F_OK) or
             seqfile != report_seq.resolve()):
         report_seq.unlink(missing_ok=True)
     if args.seq is None:

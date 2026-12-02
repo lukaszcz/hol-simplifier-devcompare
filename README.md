@@ -150,8 +150,9 @@ The timing:
   precisely.  Each candidate is tested on its confirmation change against
   that build-shift spread, screening's per-unit spread and its
   confirmation process noise, at the same corrected level as above.
-  Significant there is a **regression**; significant when corrected only
-  for the units rerun at its level, but not for all, is **unresolved**;
+  Significant there is a **regression**; significant at 0.05 divided by
+  the number of units rerun at its level, but not for all, is
+  **unresolved**;
   the rest are not flagged (see their upper bounds).  A significant suite
   is a regression on its own.
 - Every process must exit 0, print a well-formed input, outcome and time
@@ -165,8 +166,9 @@ The timing:
 Not slower is not the same as equal.  For the suite and every case and
 workload the report gives a 95% upper bound on its slowdown (B is at most
 that much slower, given this noise) and the slowdown this run would
-detect about 9 times in 10 at its corrected level.  For cases and
-workloads both are approximations, per unit and nominal: they take the
+detect about 9 times in 10 at its corrected level.  The suite's
+detectable slowdown is approximate (it takes the estimated noise as
+known); for cases and workloads both are approximations, per unit and nominal: they take the
 estimated noise as known, ignore the screening step, and for a rerun unit
 use its confirmation after it was selected.  Both are "unknown" when the
 run measured no noise for the unit (it is then never flagged).  An

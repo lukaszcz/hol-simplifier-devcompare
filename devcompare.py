@@ -313,7 +313,9 @@ def loadpath_file(clone, path):
     path (the corpus and the benchmark load them)."""
     dirs = [str(clone / "src" / "integer"), str(clone / "src" / "real")]
     path.write_text("val _ = loadPath := !loadPath @ [" +
-                    ", ".join(f'"{d}"' for d in dirs) + "];\n")
+                    ", ".join('"' + d.replace("\\", "\\\\")
+                              .replace('"', '\\"') + '"' for d in dirs)
+                    + "];\n")
     return path
 
 
@@ -414,11 +416,13 @@ def parse_bench(text: str, exit: int) -> BenchRun:
                 done = int(rest)
         except (ValueError, OverflowError):
             r.errors.append(f"malformed line: {line[:80]!r}")
-    unpaired = [c for c in r.seconds if c not in r.inputs
-                or c not in r.outcomes or c not in r.after]
+    unpaired = [c for c in r.seconds.keys() | r.inputs.keys()
+                | r.outcomes.keys() | r.after.keys()
+                if not all(c in d for d in (r.seconds, r.inputs, r.outcomes,
+                                            r.after))]
     if unpaired:
-        r.errors.append(f"{len(unpaired)} timed cases without IN, OUT or "
-                        f"AFTER, e.g. {unpaired[0]}")
+        r.errors.append(f"{len(unpaired)} cases without all of IN, OUT, "
+                        f"TIME and AFTER, e.g. {sorted(unpaired)[0]}")
     changed = [c for c in r.after if r.after[c] != r.outcomes.get(c)]
     if changed:
         r.errors.append(f"{len(changed)} cases whose outcome after the "
@@ -1278,8 +1282,9 @@ def write_timing_data(report: Path, t: dict) -> None:
             c, workload(c), t["kinds"].get(c, ""), f"{r['A'] * 1e6:.2f}",
             f"{r['B'] * 1e6:.2f}", f"{r['ratio']:.4f}", f"{r['p']:.3g}",
             f"{cr['ratio']:.4f}" if cr else "",
-            f"{cr['p']:.3g}" if cr else "", f"{sens['upper']:.4f}",
-            f"{sens['detectable']:.4f}",
+            f"{cr['p']:.3g}" if cr else "",
+            *(f"{x:.4f}" if math.isfinite(x) else "unknown"
+              for x in (sens["upper"], sens["detectable"])),
             t["verdicts"]["cases"].get(c, "")]))
     (report / "timing-cases.csv").write_text("\n".join(lines) + "\n")
 

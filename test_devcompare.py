@@ -345,12 +345,17 @@ class BenchRuns(unittest.TestCase):
         self.assertEqual(r.errors, ["1 cases whose outcome after the timed "
                                     "calls differs, e.g. asm/gvs/list.B"])
 
+    def test_case_without_time_is_incomplete(self):
+        r = run(BENCH_OUT.replace("DONE 2", "BEGIN x/y\nIN x/y i\nOUT x/y o\n"
+                                  "AFTER x/y o\nDONE 2"))
+        self.assertFalse(r.complete)
+
     def test_timed_case_without_outcome_is_incomplete(self):
         r = run(BENCH_OUT.replace("OUT asm/gvs/list.B GOALS 0  THM |- p\n",
                                   ""))
         self.assertFalse(r.complete)
-        self.assertIn("A1 round 1: 1 timed cases without IN, OUT or AFTER, "
-                      "e.g. asm/gvs/list.B",
+        self.assertIn("A1 round 1: 1 cases without all of IN, OUT, TIME and "
+                      "AFTER, e.g. asm/gvs/list.B",
                       run_problems([("A1", 1, r)], self.EXPECTED))
 
     def test_timed_calls_on_another_path_are_a_problem(self):

@@ -328,6 +328,13 @@ class BenchRuns(unittest.TestCase):
         self.assertEqual(p["nondeterministic"], ["conv/std_ss/list.A"])
         self.assertEqual(p["input_differs"], [])
 
+    def test_b_input_differing_from_a_is_reported_when_a_outcome_varies(self):
+        a2 = run(BENCH_OUT.replace("THM |- p", "THM |- q"))
+        b = run(BENCH_OUT.replace("IN asm/gvs/list.B g1", "IN asm/gvs/list.B g2"))
+        p = parity([("A", 1, run()), ("A", 2, a2), ("B", 1, b)])
+        self.assertEqual(p["input_differs"], ["asm/gvs/list.B"])
+        self.assertEqual(p["nondeterministic"], [])
+
     def test_different_input_is_reported(self):
         b = run(BENCH_OUT.replace("IN conv/std_ss/list.A t1",
                                   "IN conv/std_ss/list.A t2"))
@@ -525,6 +532,27 @@ class BenchRuns(unittest.TestCase):
                          ["conv/std_ss/list.A"])
         self.assertNotIn("*", t["verdicts"]["suite"])
 
+    def test_proof_replay_left_open_in_confirmation_is_reported(self):
+        rng = random.Random(1)
+
+        def text(factor_b=1.0, goals=0):
+            j = lambda: math.exp(rng.gauss(0, 0.01))
+            return run(BENCH_OUT.replace("DONE 2", "")
+                       .replace("list.A 8 0.032", f"list.A 8 {0.032 * j()}")
+                       .replace("list.B 1 0.5", f"list.B 1 {0.5 * j()}") + (
+                f"BEGIN proof/list.C\nIN proof/list.C g\n"
+                f"OUT proof/list.C GOALS {goals} x THM |- c\n"
+                f"TIME proof/list.C 1 {0.5 * factor_b * j()}\n"
+                f"AFTER proof/list.C GOALS {goals} x THM |- c\nDONE 3\n"))
+
+        t = measure([(l, i, text(3.0 if l[0] == "B" else 1.0))
+                     for i in range(1, 4) for l in LABELS],
+                    calibration=text(),
+                    confirmation=[(l, i, text(goals=int((l, i) == ("A2", 1))))
+                                  for i in range(1, 4) for l in LABELS])
+        self.assertIn("proof/list.C", t["anchors"] + list(t["screen"]["cases"]))
+        self.assertEqual(t["unproved_replays"], ["proof/list.C"])
+
     def test_hol_that_cannot_start_is_an_incomplete_run(self):
         with tempfile.TemporaryDirectory() as d:
             r = devcompare.run_bench(Path(d), Path(d) / "A1-1.out", None,
@@ -596,9 +624,10 @@ class BenchRuns(unittest.TestCase):
             report.mkdir()
             (report / "bench" / "confirm").mkdir(parents=True)
             (report / "theory-diffs").mkdir()
+            (report / "logs").mkdir()
             old = ("timing.json", "timing-cases.csv", "REPORT.md",
                    "corpus.diff", "corpus-A.out", "corpus-B.out",
-                   "bench/confirm/A1-1.out",
+                   "bench/confirm/A1-1.out", "logs/A1-build.log",
                    "theory-diffs/x.diff")
             for f in old:
                 (report / f).write_text("earlier run\n")

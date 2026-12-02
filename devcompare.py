@@ -495,10 +495,12 @@ def parity(runs: list[Run]) -> dict:
         outs = [(label[0], r.outcomes[c]) for label, _, r in runs
                 if c in r.outcomes]
         a = [o for side, o in outs if side == "A"]
-        if len(a_ins) > 1 or len(set(a)) > 1:
+        if len(a_ins) > 1:
             nondet.append(c)
         elif len(set(ins)) > 1:
             inputs.append(c)
+        elif len(set(a)) > 1:
+            nondet.append(c)
         elif a and any(o != a[0] for side, o in outs if side == "B"):
             differing.append(c)
     return {"input_differs": inputs, "outcome_differs": differing,
@@ -1143,11 +1145,12 @@ def main():
     args.work = args.work.resolve()
     report = args.report.resolve()
     logs = report / "logs"
-    for d in (args.work, report, logs):
+    for d in (args.work, report):
         d.mkdir(parents=True, exist_ok=True)
-    for d in ("bench", "theory-diffs"):
+    for d in ("bench", "theory-diffs", "logs"):
         if (report / d).exists():
             shutil.rmtree(report / d)
+    logs.mkdir()
     for f in ("summary.json", "timing.json", "timing-cases.csv", "REPORT.md",
               "corpus.diff", "corpus-A.out", "corpus-B.out"):
         (report / f).unlink(missing_ok=True)
@@ -1360,8 +1363,8 @@ def timing_section(t: dict, s: dict) -> list[str]:
               par["input_differs"][:50]]
         L.append("")
     if t.get("unproved_replays"):
-        L += ["Proof replays that do not close on A (timed, but not the "
-              "original proof):", ""]
+        L += ["Proof replays that some A process left unproved (they no "
+              "longer replay the original proof):", ""]
         L += [f"- `{c}`" for c in t["unproved_replays"]]
         L.append("")
     if "screen" not in t:

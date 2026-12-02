@@ -224,7 +224,7 @@ one in two runs of an unchanged B has one by chance.
 - `summary.json`, theory and corpus diffs, logs.
 
 A run first deletes the previous run's outputs from `--report`,
-including all of `bench/` and `theory-diffs/`, so keep nothing else
+including all of `bench/`, `theory-diffs/` and `logs/`, so keep nothing else
 there.
 
 ## Controls

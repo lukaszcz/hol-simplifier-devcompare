@@ -695,14 +695,20 @@ def t_test(delta: float, parts: list[tuple[float, float]], k: float
     return se, df, t_sf(delta / se, df)
 
 
+def excess_var(s: UnitStats, noise: Noise, level: str) -> float:
+    """How far the unit's own between-build spread exceeds the level's."""
+    return max(0.0, s.msb - (noise.tau2[level] + s.v_sub))
+
+
 def test_slower(s: UnitStats, noise: Noise, level: str, sg2: float,
-                v: float) -> dict:
+                v: float, excess: float) -> dict:
     """One-sided test of B slower than A for a case or workload, against
-    the builds' shift spread sg2, unit build variance and process
-    variance v."""
+    the builds' shift spread sg2, the level's unit build variance, the
+    unit's excess over it and process variance v."""
     k = 1 / noise.ka + 1 / noise.kb
     tau = (noise.tau2[level], noise.df_tau[level])
-    se, df, p = t_test(s.delta, [(sg2, noise.df_g), tau, (v, s.df_p)], k)
+    se, df, p = t_test(s.delta, [(sg2 + excess, noise.df_g), tau,
+                                 (v, s.df_p)], k)
     return {"A": math.exp(s.mean_a), "B": math.exp(s.mean_b),
             "ratio": math.exp(s.delta), "se": se, "df": df, "p": p}
 
@@ -751,9 +757,10 @@ def screen_timings(runs: list[Run], ids: list[str]) -> dict:
 
     def test(s: UnitStats, level: str) -> dict:
         tau = (noise.tau2[level], noise.df_tau[level])
+        ex = excess_var(s, noise, level)
         _, _, p = t_test(s.delta - max(0.0, noise.shift),
-                         [tau, (s.v_sub, s.df_p)], k)
-        return test_slower(s, noise, level, noise.sg2, s.v_sub) | {
+                         [tau, (ex, noise.df_g), (s.v_sub, s.df_p)], k)
+        return test_slower(s, noise, level, noise.sg2, s.v_sub, ex) | {
             "p_select": p}
 
     return {"noise": noise,
@@ -829,14 +836,24 @@ def confirm_timings(runs: list[Run], ids: list[str], wls: list[str],
     zero = {l: [0.0] * len(r) for l, r in next(iter(cases.values())).items()}
     members = groups(ids)
     wl = unit_logs(runs, {w: members[w] for w in wls})
+    anch = unit_logs(runs, {a: [a] for a in anchor_ids})
+    gkr = process_shifts(anch)
 
-    def test(ys, level):
+    def test(ys, level, u):
+        # With two anchors, a unit's own anchor would halve its own shift.
+        own = (lambda a: a == u) if level == "cases" else \
+            (lambda a: workload(a) == u)
+        shifts = (process_shifts({a: v for a, v in anch.items()
+                                  if not own(a)})
+                  if len(anch) == 2 and any(map(own, anch)) else gkr)
         s = unit_stats(ys, zero)
-        return test_slower(s, noise, level, sg2, s.v)
+        ex = excess_var(unit_stats(ys, shifts), noise, level)
+        return test_slower(s, noise, level, sg2, s.v, ex)
 
     return {"sg2": sg2,
-            "cases": {c: test(ys, "cases") for c, ys in cases.items()},
-            "workloads": {w: test(ys, "workloads") for w, ys in wl.items()}}
+            "cases": {c: test(ys, "cases", c) for c, ys in cases.items()},
+            "workloads": {w: test(ys, "workloads", w)
+                          for w, ys in wl.items()}}
 
 
 def levels_alpha(alpha: float, screen: dict) -> dict[str, float]:
@@ -889,14 +906,16 @@ def sensitivity(t: dict, alpha_one: float) -> dict:
 # ---------------------------------------------------------------------------
 
 def run_bench(clone: Path, outfile: Path, only: Path | None,
-              counts: Path | None, args) -> BenchRun:
+              counts: Path | None, args, seed: int | None = None
+              ) -> BenchRun:
     lp = loadpath_file(clone, outfile.with_suffix(".loadpath.sml"))
     env = dict(os.environ, DEVCMP_BENCH_TARGET_MS=str(args.target_ms))
-    for var, path in (("DEVCMP_BENCH_ONLY", only),
-                      ("DEVCMP_BENCH_COUNTS", counts)):
+    for var, val in (("DEVCMP_BENCH_ONLY", only),
+                     ("DEVCMP_BENCH_COUNTS", counts),
+                     ("DEVCMP_BENCH_SEED", seed)):
         env.pop(var, None)
-        if path:
-            env[var] = str(path)
+        if val is not None:
+            env[var] = str(val)
     with open(outfile, "w") as out:
         try:
             p = subprocess.run(
@@ -916,9 +935,12 @@ def run_bench(clone: Path, outfile: Path, only: Path | None,
 
 
 def bench_rounds(builds: dict[str, Path], nrounds: int, outdir: Path,
-                 only: list[str] | None, counts: Path, args) -> list[Run]:
+                 only: list[str] | None, counts: Path, args,
+                 seed_offset: int = 0) -> list[Run]:
     """nrounds rounds, one at a time, each starting a fresh benchmark
-    process for every build at once, in an order rotating by round."""
+    process for every build at once, in an order rotating by round; every
+    process runs the cases in its own seeded order, so that an effect of
+    what ran before a case varies like process noise."""
     outdir.mkdir(parents=True, exist_ok=True)
     only_file = None
     if only is not None:
@@ -931,7 +953,9 @@ def bench_rounds(builds: dict[str, Path], nrounds: int, outdir: Path,
         with cf.ThreadPoolExecutor(len(order)) as ex:
             futs = [(l, ex.submit(run_bench, builds[l],
                                   outdir / f"{l}-{i}.out", only_file,
-                                  counts, args)) for l in order]
+                                  counts, args,
+                                  (seed_offset + i) * len(labels)
+                                  + labels.index(l))) for l in order]
             runs += [(l, i, f.result()) for l, f in futs]
     return sorted(runs, key=lambda x: (x[0], x[1]))
 
@@ -1008,7 +1032,7 @@ def measure_simplifier(builds: dict[str, Path], report: Path, args) -> dict:
         log(f"timing: confirming {len(cands)} cases (and {len(anch)} "
             f"anchors) in {args.confirm_rounds} rounds")
         cruns = bench_rounds(builds, args.confirm_rounds, bench / "confirm",
-                             rerun, counts_file, args)
+                             rerun, counts_file, args, args.rounds)
         result["samples"]["confirm"] = raw_samples(cruns)
         cproblems = run_problems(cruns, rerun, counts)
         if not cproblems:

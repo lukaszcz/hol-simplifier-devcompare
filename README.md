@@ -114,7 +114,10 @@ The timing:
 
 - `--rounds` (5) screening rounds.  Each round starts one benchmark
   process per build (seven with the defaults), all at once, in a rotated
-  order, so every build sees the same load.
+  order, so every build sees the same load.  Each process runs the cases
+  in its own seeded random order: a case's time depends on what ran
+  before it in the process (heap state, where collections fall), and a
+  fixed order would turn that into a difference repeated in every round.
 - Every comparison is on log CPU: of a case, of a workload (one call of
   each of its cases, summed, so expensive calls weigh more than
   microsecond ones), and of the whole suite.  Its change is B's mean over
@@ -126,9 +129,12 @@ The timing:
   build's shared shift (the median, over all cases, of how far a process
   is from the case's mean, averaged over the build's processes); the
   extra per-unit spread between builds (estimated over all cases, or all
-  workloads, together, with each process's shift removed); and the
-  unit's process noise, with each process's shift removed, divided by the
-  rounds.  The one-sided test uses a t distribution with
+  workloads, together, with each process's shift removed); how far the
+  unit's own spread between builds exceeds that, so a unit that varies
+  more between builds than most is not judged by the common spread
+  (counted as build-shift spread, with its degrees of freedom); and
+  the unit's process noise, with each process's shift removed, divided
+  by the rounds.  The one-sided test uses a t distribution with
   Welch–Satterthwaite degrees of freedom.
 - `--alpha` (0.05) is the nominal chance that some unchanged case,
   workload or the suite is reported slower: 0.4 α goes to the suite,
@@ -148,8 +154,9 @@ The timing:
   case per workload as an anchor.  The anchors' screening and
   confirmation rounds together measure each build's shift again, more
   precisely.  Each candidate is tested on its confirmation change against
-  that build-shift spread, screening's per-unit spread and its
-  confirmation process noise, at the same corrected level as above.
+  that build-shift spread, screening's per-unit spread, the unit's own
+  excess spread between builds in confirmation and its confirmation
+  process noise, at the same corrected level as above.
   Significant there is a **regression**; significant at 0.05 divided by
   the number of units rerun at its level, but not for all, is
   **unresolved**;
@@ -177,7 +184,10 @@ large detectable slowdown was measured too noisily to say much about it;
 more builds (`--base-builds`, `--head-builds`) shrink the build part of
 the noise, more rounds only the process part.  The report gives the
 detectable single-case slowdown both at screening's precision and at
-confirmation's, over the rerun cases.
+confirmation's, over the rerun cases.  The latter is the confirmation
+test's power for a case screening already selected; the chance that the
+whole checker catches a slowdown of one case is lower, since screening
+may not select it.
 
 ## Exit status and report
 
@@ -239,9 +249,10 @@ run before acting on them.
 ## Cost
 
 The suite has about 1,200 cases.  One benchmark process takes about 95 CPU
-seconds: loading, the untimed calls, and the timed batches, each at least
-`--target-ms`, so at least 30 s in all.  One call of every case sums to
-about 1.4 s on develop, half of it in the 36 `heavy/gs` and `heavy/gvs`
+seconds: loading, the untimed calls, and the timed batches (in the
+calibration process each at least `--target-ms`, so at least 30 s in all;
+later processes time the calibrated counts, which can come in under it).
+One call of every case sums to about 1.4 s on develop, half of it in the 36 `heavy/gs` and `heavy/gvs`
 calls.  A run builds seven HOLs (about 4000 CPU-s each for
 src/, skipped for reused clones), then runs one calibration process, 35
 screening processes and, if anything is a candidate, 140 confirmation

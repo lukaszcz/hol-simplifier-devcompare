@@ -83,22 +83,26 @@ SLOW = "asm/gvs/thy.t7"
 LABELS = ["A1", "A2", "A3", "A4", "B1", "B2", "B3"]
 
 
-def build_costs(seed, slow=(), factor=1.0, build_sd=0.01, tau=0.004):
+def build_costs(seed, slow=(), factor=1.0, build_sd=0.01, tau=0.004,
+                outlier_sd=0.0, outliers=(SLOW,)):
     """Per-call seconds of each case in each build: a base cost per case,
     a shift per build shared by all its cases, a smaller one (sd tau) per
-    build and case; the cases in `slow` are `factor` slower in B
-    builds."""
+    build and case, larger (sd outlier_sd) for `outliers`; the cases in `slow`
+    are `factor` slower in B builds."""
     rng = random.Random(seed)
     base = {c: rng.uniform(1e-4, 5e-2) for c in IDS}
     shift = {l: rng.gauss(0, build_sd) for l in LABELS}
-    return {l: {c: base[c] * math.exp(shift[l] + rng.gauss(0, tau))
+    return {l: {c: base[c] * math.exp(shift[l] + rng.gauss(0, tau) +
+                                      (rng.gauss(0, outlier_sd)
+                                       if c in outliers else 0.0))
                 * (factor if l[0] == "B" and c in slow else 1.0)
                 for c in IDS} for l in LABELS}
 
 
-def rounds(costs, n, seed, ids=IDS, noise=0.02, proc_sd=0.022):
+def rounds(costs, n, seed, ids=IDS, noise=0.02, proc_sd=0.022, ctx=0.0):
     """n rounds of one process per build: a load factor per round, a
-    shift per process (2.2% measured), noise per sample."""
+    shift per process (2.2% measured), noise per sample, and for the first
+    five cases a per-process offset (sd ctx) from what ran before them."""
     rng = random.Random(seed)
     runs = []
     for i in range(1, n + 1):
@@ -106,22 +110,25 @@ def rounds(costs, n, seed, ids=IDS, noise=0.02, proc_sd=0.022):
         for l in LABELS:
             proc = load * math.exp(rng.gauss(0, proc_sd))
             runs.append((l, i, BenchRun(exit=0, complete=True, seconds={
-                c: costs[l][c] * proc * math.exp(rng.gauss(0, noise))
+                c: costs[l][c] * proc * math.exp(
+                    rng.gauss(0, noise)
+                    + (rng.gauss(0, ctx) if c in IDS[:5] else 0.0))
                 for c in ids})))
     return runs
 
 
-def check(costs, seed=1, noise=0.02):
+def check(costs, seed=1, noise=0.02, ctx=0.0, ids=IDS):
     """Screen in 5 rounds, confirm the candidates in 20 fresh rounds."""
-    sruns = rounds(costs, 5, seed, noise=noise)
-    screen = screen_timings(sruns, IDS)
+    sruns = rounds(costs, 5, seed, ids, noise=noise, ctx=ctx)
+    screen = screen_timings(sruns, ids)
     cands, wls = to_confirm(screen)
-    anch = anchors(screen, {c: 1 for c in IDS})
+    anch = anchors(screen, {c: 1 for c in ids})
     confirm = None
     if cands:
         confirm = confirm_timings(
             rounds(costs, 20, seed + 1000, sorted(set(cands) | set(anch)),
-                   noise=noise), cands, wls, screen["noise"], anch, sruns)
+                   noise=noise, ctx=ctx), cands, wls, screen["noise"], anch,
+            sruns)
     v = verdicts(screen, confirm, 0.05)
     return v, timing_outcome({"problems": [], "verdicts": v})
 
@@ -171,6 +178,40 @@ class SimplifierTiming(unittest.TestCase):
         failed = [seed for seed in range(100)
                   if check(build_costs(seed, build_sd=0.01), seed)[1][0]]
         self.assertLessEqual(len(failed), 5, failed)
+
+    def test_cases_varying_more_between_builds_are_rarely_reported(self):
+        for outliers in ((SLOW,), IDS[40:50]):
+            fails = [s for s in range(100)
+                     if check(build_costs(s, outlier_sd=0.05,
+                                          outliers=outliers), seed=s)[1][0]]
+            self.assertLessEqual(len(fails), 5, (outliers, fails))
+
+    def test_slower_anchor_with_one_other_anchor_is_a_regression(self):
+        ids = IDS[:80]
+        for slow, level, unit in ((ids[40:], "workloads", "asm/gvs"),
+                                  ([ids[40]], "cases", ids[40])):
+            costs = build_costs(4, slow=slow, factor=1.1)
+            for c in ids[41:]:
+                for l in LABELS:
+                    costs[l][c] = max(costs[l][c], 2 * costs[l][ids[40]])
+            v, _ = check(costs, seed=4, ids=ids)
+            self.assertEqual(v[level].get(unit), "regressed")
+
+    def test_order_effects_varying_by_process_are_rarely_reported(self):
+        fails = [s for s in range(100)
+                 if check(build_costs(s), seed=s, ctx=0.25)[1][0]]
+        self.assertLessEqual(len(fails), 5, fails)
+
+    def test_more_build_spread_never_makes_a_case_look_slower(self):
+        noise = devcompare.Noise(4, 3, 0.015 ** 2, 5, 0.0,
+                                 {"cases": 0.004 ** 2},
+                                 {"cases": 30.0})
+        s = devcompare.UnitStats(0.0, 0.03, 0.0001, 0.0001, 0.0, 24)
+        ps = [devcompare.test_slower(s, noise, "cases", noise.sg2, s.v, ex)
+              for ex in (0.0, 1e-5, 1e-4, 1e-3, 1e-2)]
+        self.assertEqual([t["p"] for t in ps], sorted(t["p"] for t in ps))
+        det = [devcompare.sensitivity(t, 1e-5)["detectable"] for t in ps]
+        self.assertEqual(det, sorted(det))
 
     def test_one_case_slower_by_less_than_ten_percent_is_a_regression(self):
         v, outcome = check(build_costs(1, {SLOW}, 1.07))
@@ -542,7 +583,8 @@ def measure(runs, calibration=None, confirmation=()):
     cal = calibration or run()
     args = Namespace(rounds=3, confirm_rounds=3, alpha=0.05)
     with tempfile.TemporaryDirectory() as d, \
-            mock.patch.object(devcompare, "run_bench", lambda *a: cal), \
+            mock.patch.object(devcompare, "run_bench",
+                              lambda clone, out, only, counts, args: cal), \
             mock.patch.object(devcompare, "bench_rounds",
                               lambda *a: runs if a[3] is None
                               else list(confirmation)):
@@ -556,7 +598,10 @@ class RoundScheduling(unittest.TestCase):
         # are all running at once.
         barrier = threading.Barrier(3, timeout=10)
 
-        def fake_run_bench(clone, outfile, only, counts, args):
+        seeds = []
+
+        def fake_run_bench(clone, outfile, only, counts, args, seed):
+            seeds.append(seed)
             barrier.wait()
             starts[outfile.stem] = time.monotonic()
             time.sleep(0.05 if clone == "A1" else 0.15)
@@ -565,12 +610,15 @@ class RoundScheduling(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as d, \
                 mock.patch.object(devcompare, "run_bench", fake_run_bench):
-            runs = devcompare.bench_rounds({l: l for l in ("A1", "A2", "B1")},
-                                           3, Path(d), None, None,
-                                           Namespace())
+            builds = {l: l for l in ("A1", "A2", "B1")}
+            devcompare.bench_rounds(builds, 3, Path(d), None, None,
+                                    Namespace())
+            runs = devcompare.bench_rounds(builds, 3, Path(d), None, None,
+                                           Namespace(), 3)
         self.assertEqual([(l, i) for l, i, _ in runs],
                          [(l, i) for l in ("A1", "A2", "B1")
                           for i in (1, 2, 3)])
+        self.assertEqual(sorted(seeds), list(range(3, 21)))
         for i in (1, 2):
             self.assertGreaterEqual(
                 starts[f"A1-{i + 1}"],

@@ -31,7 +31,8 @@
      DONE <cases>           after the last case
 
    Environment: DEVCMP_BENCH_ONLY names a file of case IDs (one per line) to
-   run alone, in suite order; DEVCMP_BENCH_COUNTS names a file of
+   run alone; DEVCMP_BENCH_SEED shuffles the order (suite order without
+   it); DEVCMP_BENCH_COUNTS names a file of
    "<id> <n>" lines, and each case then times exactly its n calls (so that
    every process times the same batches); without it, n doubles until a
    batch takes DEVCMP_BENCH_TARGET_MS (default 25). *)
@@ -412,6 +413,30 @@ val selected =
       in
         List.filter (fn c => mem (case_id c) ids) all_cases
       end
+
+(* With DEVCMP_BENCH_SEED, a seeded Fisher-Yates permutation, so that
+   what ran before a case differs between processes. *)
+val selected =
+  case OS.Process.getEnv "DEVCMP_BENCH_SEED" of
+      NONE => selected
+    | SOME s =>
+      let
+        val a = Array.fromList selected
+        val st =
+          ref (case Option.mapPartial (Option.filter (fn n => n >= 0))
+                      (Int.fromString s) of
+                   SOME n => Word.fromInt n
+                 | NONE => raise Fail ("bench: bad DEVCMP_BENCH_SEED " ^ s))
+        fun next k = (st := !st * 0w1103515245 + 0w12345;
+                      Word.toInt (Word.mod (Word.>> (!st, 0w16),
+                                            Word.fromInt k)))
+        fun go i =
+          if i <= 0 then ()
+          else let val j = next (i + 1)
+                   val t = Array.sub (a, i)
+               in Array.update (a, i, Array.sub (a, j));
+                  Array.update (a, j, t); go (i - 1) end
+      in go (Array.length a - 1); Array.foldr (op ::) [] a end
 
 val target =
   case OS.Process.getEnv "DEVCMP_BENCH_TARGET_MS" of

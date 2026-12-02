@@ -213,7 +213,7 @@ def build_side(args, label, sha, dest, seqfile, logs, new):
         raise HarnessError(f"{label}: configure failed")
     cmd = ["bin/build", f"--seq={seqfile}", "-j", str(args.jobs), "-k"]
     rc, wall = run(cmd, dest, logs / f"{label}-build.log")
-    if rc == 0:
+    if rc == 0 and args.keep:
         (dest / MARKER).write_text(build_marker(sha, seqfile))
     return {"side": label, "dir": str(dest), "exit": rc, "wall": wall,
             "reused": False}
@@ -394,16 +394,19 @@ def parse_bench(text: str, exit: int) -> BenchRun:
             elif tag == "TIME":
                 cid, n, cpu = rest.split(" ")
                 n, cpu = int(n), float(cpu)
-                if not (n > 0 and math.isfinite(cpu) and cpu > 0):
+                if not (n > 0 and math.isfinite(cpu) and cpu > 0
+                        and cid not in r.seconds):
                     raise ValueError(line)
                 r.seconds[cid] = cpu / n
+                if not r.seconds[cid] > 0:
+                    raise ValueError(line)
                 r.calls[cid] = n
             elif tag == "PATH":
                 r.errors.append(f"timed calls of {rest} took another path "
                                 "than the untimed call")
             elif tag == "DONE":
                 done = int(rest)
-        except ValueError:
+        except (ValueError, OverflowError):
             r.errors.append(f"malformed line: {line[:80]!r}")
     unpaired = [c for c in r.seconds if c not in r.inputs
                 or c not in r.outcomes or c not in r.after]
@@ -470,20 +473,22 @@ def run_problems(runs: list[Run], expected: list[str],
 
 
 def parity(runs: list[Run]) -> dict:
-    """Compare inputs and outcomes: a case whose outcome varies between the
-    A builds' runs is nondeterministic; otherwise every B run must give
-    A's outcome."""
-    ref = next(r for label, _, r in runs if label[0] == "A")
-    ids = sorted(ref.seconds)
+    """Compare inputs and outcomes over the runs that reached each case: a
+    case whose outcome varies between the A builds' runs is
+    nondeterministic; otherwise every B run must give A's outcome."""
     nondet, differing, inputs = [], [], []
-    for c in ids:
-        if any(r.inputs.get(c) != ref.inputs.get(c) for _, _, r in runs):
+    for c in sorted({c for _, _, r in runs for c in r.outcomes}):
+        have = [(label[0], r) for label, _, r in runs if c in r.outcomes]
+        a = [r for side, r in have if side == "A"]
+        if not a:
+            continue
+        ref = a[0]
+        if any(r.inputs.get(c) != ref.inputs.get(c) for _, r in have):
             inputs.append(c)
-        elif any(r.outcomes.get(c) != ref.outcomes.get(c)
-                 for label, _, r in runs if label[0] == "A"):
+        elif any(r.outcomes[c] != ref.outcomes[c] for r in a):
             nondet.append(c)
-        elif any(r.outcomes.get(c) != ref.outcomes.get(c)
-                 for label, _, r in runs if label[0] == "B"):
+        elif any(r.outcomes[c] != ref.outcomes[c]
+                 for side, r in have if side == "B"):
             differing.append(c)
     return {"input_differs": inputs, "outcome_differs": differing,
             "nondeterministic": nondet}
@@ -643,7 +648,7 @@ def unit_build_noise(stats: list[UnitStats], df_g: int
     ws = [(1 / s.v_sub, s.msb - s.df_p / (s.df_p - 2) * s.v_sub)
           for s in stats if s.v_sub > 0]
     if not ws:
-        return 0.0, math.inf
+        return 0.0, float(df_g)
     sw = sum(w for w, _ in ws)
     return (max(0.0, sum(w * d for w, d in ws) / sw),
             df_g * sw * sw / sum(w * w for w, _ in ws))
@@ -668,7 +673,7 @@ def t_test(delta: float, parts: list[tuple[float, float]], k: float
     Welch-Satterthwaite df."""
     var = sum(x for x, _ in parts)
     if var == 0:
-        return 0.0, math.inf, 0.0 if delta > 0 else 1.0
+        return None, None, 1.0
     se = math.sqrt(k * var)
     df = var * var / sum(x * x / d for x, d in parts if x > 0)
     return se, df, t_sf(delta / se, df)
@@ -694,8 +699,8 @@ def test_suite(ys: dict[str, list[float]]) -> dict:
     se = math.sqrt(pooled_var(bm) * (1 / na + 1 / (len(bm) - na)))
     df = len(bm) - 2
     return {"A": math.exp(ma), "B": math.exp(mb), "ratio": math.exp(mb - ma),
-            "se": se, "df": df,
-            "p": t_sf((mb - ma) / se, df) if se else float(mb <= ma)}
+            "se": se or None, "df": df,
+            "p": t_sf((mb - ma) / se, df) if se else 1.0}
 
 
 def groups(ids: list[str]) -> dict[str, list[str]]:
@@ -847,13 +852,18 @@ def verdicts(screen: dict, confirm: dict | None, alpha: float) -> dict:
 def sensitivity(t: dict, alpha_one: float) -> dict:
     """Approximate 95% upper bound on the slowdown, and the slowdown a
     test at alpha_one detects 9 times in 10 (taking the estimated SE as
-    known), both as fractions."""
+    known), both as fractions; infinite when the run measured no noise
+    or the bound exceeds the float range."""
     if not t["se"]:
-        return {"upper": t["ratio"] - 1, "detectable": 0.0}
-    return {"upper": math.exp(math.log(t["ratio"]) +
-                              t_isf(0.05, t["df"]) * t["se"]) - 1,
-            "detectable": math.exp((t_isf(alpha_one, t["df"]) +
-                                    t_isf(0.10, t["df"])) * t["se"]) - 1}
+        return {"upper": math.inf, "detectable": math.inf}
+
+    def grow(x: float) -> float:
+        return math.expm1(x) if x < 700 else math.inf
+
+    return {"upper": grow(math.log(t["ratio"]) +
+                          t_isf(0.05, t["df"]) * t["se"]),
+            "detectable": grow((t_isf(alpha_one, t["df"]) +
+                                t_isf(0.10, t["df"])) * t["se"])}
 
 
 # ---------------------------------------------------------------------------
@@ -909,14 +919,14 @@ def bench_rounds(builds: dict[str, Path], nrounds: int, outdir: Path,
 
 
 def calibrate(clone: Path, outdir: Path, args
-              ) -> tuple[dict[str, int], list[str]]:
+              ) -> tuple[BenchRun, list[str]]:
     """Calls per timed batch for every case, chosen by one process alone
     (bench.sml doubles n until a batch takes --target-ms), so that every
     build later times the same number of calls."""
     r = run_bench(clone, outdir / "calibrate.out", None, None, args)
     problems = [f"calibration: {p}" for p in
                 run_problems([("A1", 0, r)], sorted(r.seconds))]
-    return r.calls, problems
+    return r, problems
 
 
 def raw_samples(runs: list[Run]) -> dict[str, list[dict[str, float]]]:
@@ -932,7 +942,8 @@ def measure_simplifier(builds: dict[str, Path], report: Path, args) -> dict:
     bench = report / "bench"
     bench.mkdir(parents=True, exist_ok=True)
     log("timing: calibrating calls per case")
-    counts, problems = calibrate(builds["A1"], bench, args)
+    cal, problems = calibrate(builds["A1"], bench, args)
+    counts = cal.calls
     result = {"problems": problems, "parity": None, "alpha": args.alpha}
     if problems:
         log(f"  timing incomplete: {problems[0]}")
@@ -946,10 +957,8 @@ def measure_simplifier(builds: dict[str, Path], report: Path, args) -> dict:
     expected = sorted(counts)
     reference = next(r for l, _, r in runs if l == "A1")
     problems += run_problems(runs, expected, counts)
-    whole = [x for x in runs if not run_problems([x], expected, counts)]
     result |= {"cases": len(expected),
-               "parity": parity(whole) if {l[0] for l, _, _ in whole}
-               == {"A", "B"} else None,
+               "parity": parity(runs + [("A1", 0, cal)]),
                "kinds": {c: outcome_kind(o)
                          for c, o in reference.outcomes.items()},
                "samples": {"screen": raw_samples(runs)}}
@@ -982,6 +991,7 @@ def measure_simplifier(builds: dict[str, Path], report: Path, args) -> dict:
             f"anchors) in {args.confirm_rounds} rounds")
         cruns = bench_rounds(builds, args.confirm_rounds, bench / "confirm",
                              rerun, counts_file, args)
+        result["samples"]["confirm"] = raw_samples(cruns)
         cproblems = run_problems(cruns, rerun, counts)
         if not cproblems:
             changed = path_changes(cruns, reference)
@@ -993,7 +1003,6 @@ def measure_simplifier(builds: dict[str, Path], report: Path, args) -> dict:
         else:
             confirm = confirm_timings(cruns, cands, wls, screen["noise"],
                                       anch, runs)
-            result["samples"]["confirm"] = raw_samples(cruns)
     result["confirm"] = confirm
     result["verdicts"] = verdicts(screen, confirm, args.alpha)
     v = result["verdicts"]
@@ -1247,7 +1256,7 @@ def write_timing_data(report: Path, t: dict) -> None:
 
 
 def pct(x: float) -> str:
-    return f"{100 * x:+.1f}%"
+    return f"{100 * x:+.1f}%" if math.isfinite(x) else "unknown"
 
 
 def timing_section(t: dict, s: dict) -> list[str]:

@@ -134,6 +134,18 @@ class SimplifierTiming(unittest.TestCase):
         self.assertEqual(anchors(screen, {"a/x": 9, "a/y": 10, "b/x": 1}),
                          ["a/y", "b/x"])
 
+    def test_no_measured_noise_is_no_evidence_either_way(self):
+        se, df, p = devcompare.t_test(0.1, [(0.0, 4), (0.0, 9)], 0.5)
+        self.assertEqual(p, 1.0)
+        self.assertEqual(devcompare.sensitivity(
+            {"ratio": 1.1, "se": se, "df": df}, 0.01),
+            {"upper": math.inf, "detectable": math.inf})
+
+    def test_tiny_alpha_gives_an_unbounded_detectable_slowdown(self):
+        s = devcompare.sensitivity({"ratio": 1.0, "se": 0.05, "df": 1}, 1e-12)
+        self.assertEqual(s["detectable"], math.inf)
+        self.assertEqual(devcompare.pct(s["detectable"]), "unknown")
+
     def test_t_distribution_tail(self):
         for t, df, p in ((2.132, 4, 0.05), (3.579, 19, 0.001), (0, 7, 0.5),
                          (-2.132, 4, 0.95)):
@@ -276,6 +288,14 @@ class BenchRuns(unittest.TestCase):
             self.assertFalse(r.complete, line)
             self.assertTrue(any("malformed line" in e for e in r.errors), line)
 
+    def test_unusable_or_repeated_time_record_is_malformed(self):
+        for bad in ("TIME asm/gvs/list.B " + "9" * 400 + " 0.5",
+                    "TIME asm/gvs/list.B 8 5e-324",
+                    "TIME asm/gvs/list.B 1 0.5\nTIME asm/gvs/list.B 1 0.5"):
+            r = run(BENCH_OUT.replace("TIME asm/gvs/list.B 1 0.5", bad))
+            self.assertFalse(r.complete, bad)
+            self.assertTrue(any("malformed line" in e for e in r.errors), bad)
+
     def test_duplicate_case_id_is_incomplete(self):
         r = run(BENCH_OUT.replace("asm/gvs/list.B", "conv/std_ss/list.A"))
         self.assertFalse(r.complete)
@@ -386,6 +406,43 @@ class BenchRuns(unittest.TestCase):
                      for i in range(1, 4) for l in LABELS])
         self.assertTrue(t["problems"])
         self.assertEqual(t["parity"]["outcome_differs"], ["asm/gvs/list.B"])
+
+    def test_outcome_difference_counts_when_every_b_run_crashed_later(self):
+        b = run(BENCH_OUT.replace("OUT conv/std_ss/list.A |- %%genvar%%3 = T",
+                                  "OUT conv/std_ss/list.A |- F")
+                .replace("AFTER conv/std_ss/list.A |- %%genvar%%5 = T",
+                         "AFTER conv/std_ss/list.A |- F")
+                .split("BEGIN asm/gvs/list.B")[0], exit=1)
+        t = measure([(l, i, b if l[0] == "B" else run())
+                     for i in range(1, 4) for l in LABELS])
+        self.assertEqual(t["parity"]["outcome_differs"],
+                         ["conv/std_ss/list.A"])
+
+    def test_case_differing_between_calibration_and_screening_is_left_out(
+            self):
+        cal = run(BENCH_OUT.replace("GOALS 0  THM |- p", "GOALS 1 x"))
+        t = measure([(l, i, run()) for i in range(1, 4) for l in LABELS],
+                    calibration=cal)
+        self.assertEqual(t["parity"]["nondeterministic"], ["asm/gvs/list.B"])
+        self.assertEqual(t["excluded"], ["asm/gvs/list.B"])
+
+    def test_clone_built_without_keep_gets_no_reuse_marker(self):
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d) / "c"
+            (dest / "tools").mkdir(parents=True)
+            (dest / "tools" / "smart-configure.sml").write_text("")
+            new = []
+            with mock.patch.object(devcompare, "git"), \
+                    mock.patch.object(devcompare, "run",
+                                      lambda *a, **k: (0, 1.0)):
+                for keep in (False, True):
+                    devcompare.build_side(
+                        Namespace(work=Path(d), main_repo=Path(d), jobs=1,
+                                  keep=keep), "B1", "abc", dest,
+                        dest / "tools" / "smart-configure.sml", Path(d), new)
+                    self.assertEqual((dest / devcompare.MARKER).exists(),
+                                     keep)
+        self.assertEqual(new, [dest, dest])
 
     def test_command_that_cannot_start_fails_without_raising(self):
         with tempfile.TemporaryDirectory() as d:

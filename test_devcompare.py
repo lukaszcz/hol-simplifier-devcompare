@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 import devcompare
-from devcompare import (BenchRun, classify_dump, confirm_timings,
+from devcompare import (BenchRun, anchors, classify_dump, confirm_timings,
                         parse_bench, parity, path_changes, run_problems,
                         screen_timings, t_sf, timing_outcome, to_confirm,
                         verdicts)
@@ -80,30 +80,31 @@ CT, WT = 0.10, 0.03          # devcompare's default thresholds
 IDS = [f"{w}/thy.t{i}" for w in ("conv/std_ss", "asm/gvs", "heavy/fs")
        for i in range(40)]
 SLOW = "asm/gvs/thy.t7"
-LABELS = ["A1", "A2", "A3", "A4", "B1", "B2"]
+LABELS = ["A1", "A2", "A3", "A4", "B1", "B2", "B3"]
 
 
-def build_costs(seed, slow=(), factor=1.0, build_sd=0.01):
+def build_costs(seed, slow=(), factor=1.0, build_sd=0.01, tau=0.004):
     """Per-call seconds of each case in each build: a base cost per case,
-    a shift per build shared by all its cases, a smaller one per build and
-    case; the cases in `slow` are `factor` slower in B builds."""
+    a shift per build shared by all its cases, a smaller one (sd tau) per
+    build and case; the cases in `slow` are `factor` slower in B
+    builds."""
     rng = random.Random(seed)
     base = {c: rng.uniform(1e-4, 5e-2) for c in IDS}
     shift = {l: rng.gauss(0, build_sd) for l in LABELS}
-    return {l: {c: base[c] * math.exp(shift[l] + rng.gauss(0, build_sd / 3))
+    return {l: {c: base[c] * math.exp(shift[l] + rng.gauss(0, tau))
                 * (factor if l[0] == "B" and c in slow else 1.0)
                 for c in IDS} for l in LABELS}
 
 
-def rounds(costs, n, seed, ids=IDS, noise=0.02):
+def rounds(costs, n, seed, ids=IDS, noise=0.02, proc_sd=0.022):
     """n rounds of one process per build: a load factor per round, a
-    shift per process, noise per sample."""
+    shift per process (2.2% measured), noise per sample."""
     rng = random.Random(seed)
     runs = []
     for i in range(1, n + 1):
         load = math.exp(rng.gauss(0, 0.05))
         for l in LABELS:
-            proc = load * math.exp(rng.gauss(0, 0.005))
+            proc = load * math.exp(rng.gauss(0, proc_sd))
             runs.append((l, i, BenchRun(exit=0, complete=True, seconds={
                 c: costs[l][c] * proc * math.exp(rng.gauss(0, noise))
                 for c in ids})))
@@ -111,14 +112,16 @@ def rounds(costs, n, seed, ids=IDS, noise=0.02):
 
 
 def check(costs, seed=1, noise=0.02):
-    """Screen in 5 rounds, confirm the candidates in 10 fresh rounds."""
-    screen = screen_timings(rounds(costs, 5, seed, noise=noise), IDS)
-    rerun, wls = to_confirm(screen)
+    """Screen in 5 rounds, confirm the candidates in 20 fresh rounds."""
+    sruns = rounds(costs, 5, seed, noise=noise)
+    screen = screen_timings(sruns, IDS)
+    cands, wls = to_confirm(screen)
+    anch = anchors(screen, {c: 1 for c in IDS})
     confirm = None
-    if rerun:
+    if cands:
         confirm = confirm_timings(
-            rounds(costs, 10, seed + 1000, rerun, noise=noise), rerun, wls,
-            screen["noise"])
+            rounds(costs, 20, seed + 1000, sorted(set(cands) | set(anch)),
+                   noise=noise), cands, wls, screen["noise"], anch, sruns)
     v = verdicts(screen, confirm, 0.05)
     return v, timing_outcome({"problems": [], "verdicts": v})
 
@@ -129,7 +132,7 @@ class SimplifierTiming(unittest.TestCase):
                          (-2.132, 4, 0.95)):
             self.assertAlmostEqual(t_sf(t, df), p, places=4)
 
-    def test_unchanged_builds_rarely_fail_despite_build_shifts(self):
+    def test_unchanged_builds_rarely_fail_despite_shifts(self):
         # alpha = 0.05 bounds how often an unchanged B is reported slower.
         failed = [seed for seed in range(100)
                   if check(build_costs(seed, build_sd=0.01), seed)[1][0]]

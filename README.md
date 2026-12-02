@@ -6,13 +6,13 @@ base A: does anything behave differently, and is any simplifier call
 slower?  Usage, from a worktree:
 
     .agent-files/devcompare/devcompare.py --report DIR [--base REV] \
-        [--head REV] [--jobs N] [--base-builds 4] [--head-builds 2] \
-        [--rounds 5] [--confirm-rounds 10] [--alpha 0.05] \
+        [--head REV] [--jobs N] [--base-builds 4] [--head-builds 3] \
+        [--rounds 5] [--confirm-rounds 20] [--alpha 0.05] \
         [--seq FILE] [--keep] </dev/null
 
 - A = `--base` (default `git merge-base HEAD origin/develop`), B = `--head`
   (default `HEAD`).  A is built `--base-builds` (4) times and B
-  `--head-builds` (2) times, each in its own `git clone --shared` in
+  `--head-builds` (3) times, each in its own `git clone --shared` in
   `--work` (default `.agent-files/devcompare-work`), configured and built
   with the full src/ sequence (`--seq` to change), two builds at a time
   with `-j --jobs` each.  The builds only provide the HOLs; their time is
@@ -101,17 +101,19 @@ timed like the others.
 
 The noise this has to see through, measured on develop against itself:
 
-- one process's time for one case varies by about 3–4% (standard
-  deviation of log B/A between two processes);
+- one process's time for one case varies by about 4–5% from process to
+  process;
+- each process also runs about 2% faster or slower than another as a
+  whole, a shift shared by every case it runs;
 - two builds of the same source differ by a shift shared by most cases,
-  up to about 1% over the suite and 2.6% on one workload, and by smaller
-  per-case differences.  Running more processes on the same two builds
-  can't average these away, so they are measured across builds.
+  about 1% over the suite, and by smaller per-case differences (about
+  0.4%).  Running more processes on the same builds can't average these
+  away, so they are measured across builds.
 
 The timing:
 
 - `--rounds` (5) screening rounds.  Each round starts one benchmark
-  process per build (six with the defaults), all at once, in a rotated
+  process per build (seven with the defaults), all at once, in a rotated
   order, so every build sees the same load.
 - Every comparison is on log CPU: of a case, of a workload (one call of
   each of its cases, summed, so expensive calls weigh more than
@@ -119,28 +121,38 @@ The timing:
   its builds minus A's.
 - The whole suite is compared by a one-sided two-sample t test on the
   builds' mean log suite CPU.
-- A case or workload is tested on its uncorrected change, against the
-  variance of a side's mean: the spread between builds of one side of
-  each build's shared shift (the median, over all cases, of how far that
-  build is from the case's mean), the extra per-unit spread between
-  builds once that shift is removed (estimated over all cases, or all
-  workloads, together), and the process noise of that unit divided by
-  the rounds.  The one-sided test
-  uses a t distribution with Welch–Satterthwaite degrees of freedom.
+- A case or workload is tested on its whole change, against the variance
+  of a side's mean: the spread between builds of one side of each
+  build's shared shift (the median, over all cases, of how far a process
+  is from the case's mean, averaged over the build's processes); the
+  extra per-unit spread between builds (estimated over all cases, or all
+  workloads, together, with each process's shift removed); and the
+  unit's process noise, with each process's shift removed, divided by the
+  rounds.  The one-sided test uses a t distribution with
+  Welch–Satterthwaite degrees of freedom.
 - `--alpha` (0.05) is the nominal chance that some unchanged case,
-  workload or the suite is reported slower: 0.4 α goes to the suite, 0.3 α to the
-  workloads and 0.3 α to the cases, each split evenly over its tests
-  (Bonferroni).  On synthetic runs with the measured noise structure the
-  overall false-alarm rate was about 1–2%; the degrees-of-freedom
-  approximation makes these levels approximate, not exact.
-- Every case or workload with screening p below 0.01 is a candidate.
-  Candidate cases, and every case of a candidate workload, are rerun alone
-  in `--confirm-rounds` (10) fresh rounds on the same builds, and the test
-  is repeated with the confirmation's change and process noise (the
-  build noise comes from screening).  A rerun case or workload
-  significant there after the correction is a **regression**; one with
-  confirmation p below 0.05 but not significant after the correction is
-  **unresolved**; the rest are cleared.  A significant suite is a regression on its own.
+  workload or the suite is reported slower: 0.4 α goes to the suite,
+  0.3 α to the workloads and 0.3 α to the cases, each split evenly over
+  all its tests (Bonferroni).  On synthetic runs with the measured noise
+  structure the overall false-alarm rate stayed below α; the
+  degrees-of-freedom approximation makes these levels approximate, not
+  exact.
+- Candidates for confirmation are picked more loosely: a case or
+  workload with screening p < 0.01, or whose change, less any run-wide
+  slowdown (the builds' mean shift, when B's is larger), stands out from
+  its per-unit and process noise at p < 0.05.  So a run-wide slowdown
+  can't hide a local one, and a run-wide speedup doesn't send unchanged
+  cases to confirmation.
+- Candidate cases, and every case of a candidate workload, are rerun in
+  `--confirm-rounds` (20) fresh rounds on the same builds, with one fast
+  case per workload as an anchor.  The anchors' screening and
+  confirmation rounds together measure each build's shift again, more
+  precisely.  Each candidate is tested on its confirmation change against
+  that build-shift spread, screening's per-unit spread and its
+  confirmation process noise, at the same corrected level as above.
+  Significant there is a **regression**; significant when corrected only
+  for the units rerun at its level, but not for all, is **unresolved**;
+  the rest are cleared.  A significant suite is a regression on its own.
 - Every process must exit 0, print a well-formed input, outcome and time
   for every case, with the calibrated call count, and end with `DONE`;
   every timed call must take the untimed call's path (raise an exception
@@ -158,7 +170,9 @@ estimated noise as known, ignore the screening step, and for a rerun unit
 use its confirmation after it was selected.  An unflagged unit with a
 large detectable slowdown was measured too noisily to say much about it;
 more builds (`--base-builds`, `--head-builds`) shrink the build part of
-the noise, more rounds only the process part.
+the noise, more rounds only the process part.  The report gives the
+detectable single-case slowdown both at screening's precision and at
+confirmation's, over the rerun cases.
 
 ## Exit status and report
 
@@ -192,7 +206,7 @@ The suite has about 1,200 cases.  One benchmark process takes about 95 CPU
 seconds: loading, the untimed calls, and the timed batches, each at least
 `--target-ms`, so at least 30 s in all.  One call of every case sums to
 about 1.4 s on develop, half of it in the 36 `heavy/gs` and `heavy/gvs`
-calls.  A run builds six HOLs (about 4000 CPU-s each for
-src/, skipped for clones reused with `--keep`), then runs one calibration
-process, 30 screening processes and, if anything is a candidate, 60
-confirmation processes restricted to the candidates.
+calls.  A run builds seven HOLs (about 4000 CPU-s each for
+src/, skipped for reused clones), then runs one calibration process, 35
+screening processes and, if anything is a candidate, 140 confirmation
+processes restricted to the candidates and anchors (a few seconds each).

@@ -39,12 +39,13 @@ calibrated once.  In each of --rounds rounds one fresh process per build
 runs it, all at once.  A case, a workload (one call of each of its cases,
 summed) and the whole suite are slower only when B's mean log CPU over its
 builds exceeds A's by more than the measured noise allows: separate builds
-of the same source differ by a shift shared by all cases, so the test is
-against the variance of build means (shift, per-unit build variation and
-process noise), with --alpha the nominal chance that an unchanged B is
-reported slower, corrected for the number of tests.  Candidates are rerun
-in --confirm-rounds fresh rounds, and only those still significant there
-count.  See README.md.
+of the same source differ by a shift shared by all cases, and so does each
+process, so the test is against the variance of build means (shift,
+per-unit build variation and process noise), with --alpha the nominal
+chance that an unchanged B is reported slower, corrected for the number of
+tests.  Candidates are rerun in --confirm-rounds fresh rounds with a few
+anchor cases that re-measure the build shift, and only those still
+significant there count.  See README.md.
 
 Exit status, bits: 1 behaviour difference; 2 simplifier regression;
 4 timing incomplete (a build or benchmark process failed, a case or
@@ -577,7 +578,8 @@ class UnitStats:
     mean_a: float       # mean log CPU over the A builds' means
     mean_b: float
     v: float            # process variance of one build's mean
-    msb: float          # pooled between-build variance, global shift removed
+    v_sub: float        # the same with each process's shift removed
+    msb: float          # pooled between-build variance, shifts removed
     df_p: int
 
     @property
@@ -585,32 +587,43 @@ class UnitStats:
         return self.mean_b - self.mean_a
 
 
-def unit_stats(ys: dict[str, list[float]], g: dict[str, float]
-               ) -> UnitStats:
+def residual_var(ys: dict[str, list[float]]) -> tuple[float, int]:
+    """Two-way (build x round) residual variance of one build's mean over
+    rounds, and its df."""
     labels = sorted(ys)
     k, r = len(labels), len(ys[labels[0]])
     bm = {l: statistics.fmean(ys[l]) for l in labels}
     rm = [statistics.fmean(ys[l][i] for l in labels) for i in range(r)]
     grand = statistics.fmean(bm.values())
-    ss = sum((ys[l][i] - bm[l] - rm[i] + grand) ** 2
-             for l in labels for i in range(r))
-    df_p = (k - 1) * (r - 1)
-    ma, mb = side_means(bm)
-    return UnitStats(ma, mb, ss / df_p / r,
-                     pooled_var({l: bm[l] - g[l] for l in labels}), df_p)
+    df = (k - 1) * (r - 1)
+    return sum((ys[l][i] - bm[l] - rm[i] + grand) ** 2
+               for l in labels for i in range(r)) / df / r, df
 
 
-def global_shift(cases: dict[str, dict[str, list[float]]]) -> dict[str, float]:
-    """Each build's mean over rounds of the median over cases of its log
-    CPU's deviation from the case's mean."""
+def unit_stats(ys: dict[str, list[float]], gkr: dict[str, list[float]]
+               ) -> UnitStats:
+    """gkr: each process's shift shared by all cases (zeros when none is
+    known)."""
+    zs = {l: [y - g for y, g in zip(v, gkr[l])] for l, v in ys.items()}
+    v, df_p = residual_var(ys)
+    v_sub, _ = residual_var(zs)
+    ma, mb = side_means({l: statistics.fmean(x) for l, x in ys.items()})
+    return UnitStats(ma, mb, v, v_sub,
+                     pooled_var({l: statistics.fmean(x)
+                                 for l, x in zs.items()}), df_p)
+
+
+def process_shifts(cases: dict[str, dict[str, list[float]]]
+                   ) -> dict[str, list[float]]:
+    """Each process's median, over cases, of its log CPU's deviation from
+    the case's mean: a shift shared by every case it ran."""
     centre = {c: statistics.fmean(x for xs in ys.values() for x in xs)
               for c, ys in cases.items()}
     labels = sorted(next(iter(cases.values())))
     rounds = len(next(iter(cases.values()))[labels[0]])
-    return {l: statistics.fmean(
-                statistics.median(ys[l][i] - centre[c]
+    return {l: [statistics.median(ys[l][i] - centre[c]
                                   for c, ys in cases.items())
-                for i in range(rounds))
+                for i in range(rounds)]
             for l in labels}
 
 
@@ -618,8 +631,10 @@ def unit_build_noise(stats: list[UnitStats], df_g: int
                      ) -> tuple[float, float]:
     """(tau2, its effective df): the unit-specific build variance of a
     level, a precision-weighted mean of between-build minus process
-    variance."""
-    ws = [(1 / s.v, s.msb - s.v) for s in stats if s.v > 0]
+    variance, the latter scaled so that its weighting by 1/v_sub leaves
+    the estimate unbiased."""
+    ws = [(1 / s.v_sub, s.msb - s.df_p / (s.df_p - 2) * s.v_sub)
+          for s in stats if s.v_sub > 0]
     if not ws:
         return 0.0, math.inf
     sw = sum(w for w, _ in ws)
@@ -632,28 +647,36 @@ class Noise:
     """Build-level noise measured in screening."""
     ka: int
     kb: int
-    sg2: float
+    sg2: float                  # spread of the builds' mean shift
     df_g: int
+    shift: float                # B's mean shift minus A's
     tau2: dict[str, float]      # per level: "cases", "workloads"
     df_tau: dict[str, float]
 
 
-def test_slower(s: UnitStats, noise: Noise, level: str) -> dict:
-    """One-sided test of B slower than A for a case or workload, against
-    global build shift, unit build variance and process noise, with
-    Welch-Satterthwaite degrees of freedom."""
-    tau2 = noise.tau2[level]
-    var = noise.sg2 + tau2 + s.v
-    out = {"A": math.exp(s.mean_a), "B": math.exp(s.mean_b),
-           "ratio": math.exp(s.delta)}
+def t_test(delta: float, parts: list[tuple[float, float]], k: float
+           ) -> tuple[float, float, float]:
+    """(se, df, p) of a one-sided test of delta > 0 whose variance is k
+    times the sum of independent parts (variance, df), with
+    Welch-Satterthwaite df."""
+    var = sum(x for x, _ in parts)
     if var == 0:
-        return out | {"se": 0.0, "df": math.inf,
-                      "p": 0.0 if s.delta > 0 else 1.0}
-    den = sum(x * x / d for x, d in ((noise.sg2, noise.df_g), (s.v, s.df_p),
-                                     (tau2, noise.df_tau[level])) if x > 0)
-    se = math.sqrt((1 / noise.ka + 1 / noise.kb) * var)
-    df = var * var / den
-    return out | {"se": se, "df": df, "p": t_sf(s.delta / se, df)}
+        return 0.0, math.inf, 0.0 if delta > 0 else 1.0
+    se = math.sqrt(k * var)
+    df = var * var / sum(x * x / d for x, d in parts if x > 0)
+    return se, df, t_sf(delta / se, df)
+
+
+def test_slower(s: UnitStats, noise: Noise, level: str, sg2: float,
+                v: float) -> dict:
+    """One-sided test of B slower than A for a case or workload, against
+    the builds' shift spread sg2, unit build variance and process
+    variance v."""
+    k = 1 / noise.ka + 1 / noise.kb
+    tau = (noise.tau2[level], noise.df_tau[level])
+    se, df, p = t_test(s.delta, [(sg2, noise.df_g), tau, (v, s.df_p)], k)
+    return {"A": math.exp(s.mean_a), "B": math.exp(s.mean_b),
+            "ratio": math.exp(s.delta), "se": se, "df": df, "p": p}
 
 
 def test_suite(ys: dict[str, list[float]]) -> dict:
@@ -677,56 +700,101 @@ def groups(ids: list[str]) -> dict[str, list[str]]:
 
 def screen_timings(runs: list[Run], ids: list[str]) -> dict:
     """Tests of every case, every workload and the suite ("*") from the
-    screening rounds, and the build-level noise they were judged against."""
+    screening rounds, and the build-level noise they were judged against.
+    p_select leaves a run-wide slowdown out of a unit's change, so that it
+    cannot hide a local one from candidate selection."""
     cases = unit_logs(runs, {c: [c] for c in ids})
-    g = global_shift(cases)
+    gkr = process_shifts(cases)
+    g = {l: statistics.fmean(x) for l, x in gkr.items()}
     wl = unit_logs(runs, groups(ids))
-    cstats = {c: unit_stats(ys, g) for c, ys in cases.items()}
-    wstats = {w: unit_stats(ys, g) for w, ys in wl.items()}
+    cstats = {c: unit_stats(ys, gkr) for c, ys in cases.items()}
+    wstats = {w: unit_stats(ys, gkr) for w, ys in wl.items()}
     ka = sum(l[0] == "A" for l in g)
     df_g = len(g) - 2
     tc, dc = unit_build_noise(list(cstats.values()), df_g)
     tw, dw = unit_build_noise(list(wstats.values()), df_g)
-    noise = Noise(ka, len(g) - ka, pooled_var(g), df_g,
+    ga, gb = side_means(g)
+    noise = Noise(ka, len(g) - ka, pooled_var(g), df_g, gb - ga,
                   {"cases": tc, "workloads": tw},
                   {"cases": dc, "workloads": dw})
+    k = 1 / noise.ka + 1 / noise.kb
+
+    def test(s: UnitStats, level: str) -> dict:
+        tau = (noise.tau2[level], noise.df_tau[level])
+        _, _, p = t_test(s.delta - max(0.0, noise.shift),
+                         [tau, (s.v_sub, s.df_p)], k)
+        return test_slower(s, noise, level, noise.sg2, s.v_sub) | {
+            "p_select": p}
+
     return {"noise": noise,
             "suite": test_suite(unit_logs(runs, {"*": ids})["*"]),
-            "cases": {c: test_slower(s, noise, "cases")
-                      for c, s in cstats.items()},
-            "workloads": {w: test_slower(s, noise, "workloads")
-                          for w, s in wstats.items()},
+            "cases": {c: test(s, "cases") for c, s in cstats.items()},
+            "workloads": {w: test(s, "workloads") for w, s in wstats.items()},
             "members": groups(ids)}
 
 
-CANDIDATE_P = 0.01
+def anchors(screen: dict, counts: dict[str, int]) -> list[str]:
+    """One fast case per workload (the most calls per timed batch), each on
+    another input where possible, rerun with the candidates so that
+    confirmation also measures each build's shift."""
+    out, used = [], set()
+    for w, cs in sorted(screen["members"].items()):
+        order = sorted(cs, key=lambda c: (-counts[c], c))
+        pick = next((c for c in order if c.rsplit("/", 1)[-1] not in used),
+                    order[0])
+        used.add(pick.rsplit("/", 1)[-1])
+        out.append(pick)
+    return sorted(out)
+
+
+def candidate(t: dict) -> bool:
+    return t["p"] < 0.01 or t["p_select"] < 0.05
 
 
 def to_confirm(screen: dict) -> tuple[list[str], list[str]]:
-    """(cases to rerun, workloads to judge again): cases and workloads with
-    screening p below CANDIDATE_P, with every case of such workloads."""
-    wls = sorted(w for w, t in screen["workloads"].items()
-                 if t["p"] < CANDIDATE_P)
-    ids = {c for c, t in screen["cases"].items() if t["p"] < CANDIDATE_P}
+    """(candidate cases, candidate workloads), with every case of such
+    workloads."""
+    wls = sorted(w for w, t in screen["workloads"].items() if candidate(t))
+    ids = {c for c, t in screen["cases"].items() if candidate(t)}
     for w in wls:
         ids.update(screen["members"][w])
     return sorted(ids), wls
 
 
+def anchor_means(runs: list[Run], anchor_ids: list[str]
+                 ) -> dict[str, tuple[float, int]]:
+    """{build: (mean log CPU over the anchors and rounds, rounds)}."""
+    ys = unit_logs(runs, {a: [a] for a in anchor_ids})
+    return {l: (statistics.fmean(ys[a][l][i] for a in anchor_ids
+                                 for i in range(len(ys[a][l]))),
+                len(ys[anchor_ids[0]][l]))
+            for l in ys[anchor_ids[0]]}
+
+
 def confirm_timings(runs: list[Run], ids: list[str], wls: list[str],
-                    noise: Noise) -> dict:
-    """Tests of the rerun cases and the candidate workloads on the
-    confirmation rounds' differences and process noise, against the
-    screening's build-level noise."""
+                    noise: Noise, anchor_ids: list[str],
+                    screen_runs: list[Run]) -> dict:
+    """Tests of the candidate cases and workloads on the confirmation
+    rounds' differences and process noise, against screening's unit build
+    variance and the builds' shift spread pooled over the anchors' screening
+    and confirmation rounds."""
+    conf = anchor_means(runs, anchor_ids)
+    sg2 = pooled_var({l: (rs * ms + conf[l][1] * conf[l][0])
+                         / (rs + conf[l][1])
+                      for l, (ms, rs) in anchor_means(screen_runs,
+                                                      anchor_ids).items()})
     cases = unit_logs(runs, {c: [c] for c in ids})
-    g = {l: 0.0 for l in next(iter(cases.values()))}   # msb not needed
+    zero = {l: [0.0] * len(r) for l, r in next(iter(cases.values())).items()}
     members = groups(ids)
     wl = unit_logs(runs, {w: members[w] for w in wls})
-    return {"cases": {c: test_slower(unit_stats(ys, g), noise, "cases")
-                      for c, ys in cases.items()},
-            "workloads": {w: test_slower(unit_stats(ys, g), noise,
-                                         "workloads")
-                          for w, ys in wl.items()}}
+
+    def test(ys, level):
+        s = unit_stats(ys, zero)
+        return test_slower(s, noise, level, sg2, s.v)
+
+    return {"sg2": sg2,
+            "cases": {c: test(ys, "cases") for c, ys in cases.items()},
+            "workloads": {w: test(ys, "workloads") for w, ys in wl.items()}}
 
 
 def levels_alpha(alpha: float, screen: dict) -> dict[str, float]:
@@ -741,16 +809,18 @@ def verdicts(screen: dict, confirm: dict | None, alpha: float) -> dict:
     """{"suite"|"workloads"|"cases": {unit: verdict}}: "regressed" when the
     suite's screening test, or a case's or workload's confirmation test,
     is significant at its corrected level; "unresolved" for a rerun unit
-    slower at nominal p < 0.05 in confirmation but not at that level."""
+    significant when corrected only for the units rerun at its level, not
+    for all."""
     a = levels_alpha(alpha, screen)
     out = {"suite": {}, "workloads": {}, "cases": {}}
     if screen["suite"]["p"] < a["suite"]:
         out["suite"]["*"] = "regressed"
     for level in ("workloads", "cases"):
-        for u, t in (confirm or {}).get(level, {}).items():
+        tested = (confirm or {}).get(level, {})
+        for u, t in tested.items():
             if t["p"] < a[level]:
                 out[level][u] = "regressed"
-            elif t["p"] < 0.05:
+            elif t["p"] < 0.05 / len(tested):
                 out[level][u] = "unresolved"
     return out
 
@@ -884,11 +954,13 @@ def measure_simplifier(builds: dict[str, Path], report: Path, args) -> dict:
         return result
     screen = screen_timings(runs, ids)
     result["screen"] = screen
-    rerun, wls = to_confirm(screen)
+    cands, wls = to_confirm(screen)
     confirm = None
-    if rerun:
-        log(f"timing: confirming {len(rerun)} cases in "
-            f"{args.confirm_rounds} rounds")
+    if cands:
+        anch = result["anchors"] = anchors(screen, counts)
+        rerun = sorted(set(cands) | set(anch))
+        log(f"timing: confirming {len(cands)} cases (and {len(anch)} "
+            f"anchors) in {args.confirm_rounds} rounds")
         cruns = bench_rounds(builds, args.confirm_rounds, bench / "confirm",
                              rerun, counts_file, args)
         cproblems = run_problems(cruns, rerun, counts)
@@ -900,7 +972,8 @@ def measure_simplifier(builds: dict[str, Path], report: Path, args) -> dict:
         if cproblems:
             problems.extend(f"confirmation: {p}" for p in cproblems)
         else:
-            confirm = confirm_timings(cruns, rerun, wls, screen["noise"])
+            confirm = confirm_timings(cruns, cands, wls, screen["noise"],
+                                      anch, runs)
             result["samples"]["confirm"] = raw_samples(cruns)
     result["confirm"] = confirm
     result["verdicts"] = verdicts(screen, confirm, args.alpha)
@@ -936,11 +1009,11 @@ def main():
                     help="jobs per build (two builds run at once)")
     ap.add_argument("--base-builds", type=int, default=4,
                     help="separate builds of A")
-    ap.add_argument("--head-builds", type=int, default=2,
+    ap.add_argument("--head-builds", type=int, default=3,
                     help="separate builds of B")
     ap.add_argument("--rounds", type=int, default=5,
                     help="screening rounds, each one process per build")
-    ap.add_argument("--confirm-rounds", type=int, default=10,
+    ap.add_argument("--confirm-rounds", type=int, default=20,
                     help="fresh rounds that rerun the candidates")
     ap.add_argument("--alpha", type=float, default=0.05,
                     help="nominal chance that an unchanged B is reported "
@@ -1131,7 +1204,7 @@ def write_timing_data(report: Path, t: dict) -> None:
     """timing.json: every sample, the tests and verdicts;
     timing-cases.csv: one line per case, for charts."""
     (report / "timing.json").write_text(json.dumps(
-        {k: t.get(k) for k in ("samples", "screen", "confirm", "verdicts",
+        {k: t.get(k) for k in ("samples", "screen", "confirm", "verdicts", "anchors",
                                "kinds")},
         indent=0, default=dataclasses.asdict))
     if "screen" not in t:
@@ -1163,8 +1236,9 @@ def timing_section(t: dict, s: dict) -> list[str]:
          f"CPU per call in bench.sml's {t.get('cases', '?')} cases, call "
          f"counts calibrated once; {st['base_builds']} separate builds of A "
          f"and {st['head_builds']} of B, {st['rounds']} rounds of one "
-         f"process per build; candidates (p < {CANDIDATE_P}) rerun in "
-         f"{st['confirm_rounds']} fresh rounds.  A slowdown counts only if "
+         f"process per build; candidates (p < 0.01, or p < 0.05 beside "
+         f"the run-wide slowdown) rerun in {st['confirm_rounds']} fresh rounds "
+         f"with one fast anchor case per workload.  A slowdown counts only if "
          f"it stands out from the measured build-to-build and process "
          f"noise; the nominal chance that an unchanged B is reported slower "
          f"is {st['alpha']:g} per run (approximate: the noise is "
@@ -1198,7 +1272,9 @@ def timing_section(t: dict, s: dict) -> list[str]:
           f"shift shared by all cases {math.sqrt(nz.sg2):.2%} "
           f"({nz.df_g} df); per-case build variation "
           f"{math.sqrt(nz.tau2['cases']):.2%}, per-workload "
-          f"{math.sqrt(nz.tau2['workloads']):.2%}.", "",
+          f"{math.sqrt(nz.tau2['workloads']):.2%}"
+          + (f"; build shift pooled with the anchors' confirmation rounds "
+             f"{math.sqrt(cf_['sg2']):.2%}" if cf_ else "") + ".", "",
           f"- whole suite: B/A {su['ratio']:.4f} (p = {su['p']:.3g}): "
           f"**{v['suite'].get('*', 'not slower beyond noise')}**; at 95% "
           f"confidence slower by at most {pct(ss['upper'])}; this run "
@@ -1208,24 +1284,26 @@ def timing_section(t: dict, s: dict) -> list[str]:
         reg = sorted(u for u, x in v[level].items() if x == "regressed")
         unres = sorted(u for u, x in v[level].items() if x == "unresolved")
         L.append(f"- {level}: **{len(reg)} regressed**"
-                 + (f", {len(unres)} unresolved (slower at nominal p < 0.05 "
-                    f"in confirmation, not after correcting for "
-                    f"{len(sc[level])} tests)" if unres else ""))
+                 + (f", {len(unres)} unresolved (significant when corrected "
+                    f"only for the {len(cf_[level])} rerun, not for all "
+                    f"{len(sc[level])})" if unres else ""))
         for u in reg + unres:
             r, c = sc[level][u], cf_[level][u]
             L.append(f"  - `{u}` {v[level][u]}: screening B/A "
                      f"{r['ratio']:.3f} (p = {r['p']:.2g}), confirmation "
                      f"{c['ratio']:.3f} (p = {c['p']:.2g}; corrected level "
                      f"{a[level]:.2g})")
-    det = sorted(sensitivity(cf_.get("cases", {}).get(c, r), a["cases"])
-                 ["detectable"] for c, r in sc["cases"].items())
+    def spread(tests: list[dict]) -> str:
+        d = sorted(sensitivity(x, a["cases"])["detectable"] for x in tests)
+        return (f"median {pct(d[len(d) // 2])}, quartiles "
+                f"{pct(d[len(d) // 4])} to {pct(d[3 * len(d) // 4])}")
+
     L += ["", f"Approximate single-case slowdown one test at the corrected "
-          f"case level detects 9 times in 10, from the case's confirmation "
-          f"noise if it was rerun and its screening noise otherwise, "
-          f"ignoring the screening step a slowdown must first pass: median "
-          f"over cases {pct(det[len(det) // 2])}, quartiles "
-          f"{pct(det[len(det) // 4])} to {pct(det[3 * len(det) // 4])}.",
-          ""]
+          f"case level detects 9 times in 10, ignoring the screening step: "
+          f"at screening's precision {spread(list(sc['cases'].values()))}"
+          + (f"; at confirmation's, over the {len(cf_['cases'])} rerun "
+             f"cases, {spread(list(cf_['cases'].values()))}"
+             if cf_.get("cases") else "") + ".", ""]
     counts: dict[str, Counter] = {}
     for c in sc["cases"]:
         counts.setdefault(workload(c), Counter())[t["kinds"][c]] += 1

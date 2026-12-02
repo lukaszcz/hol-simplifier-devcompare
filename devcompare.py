@@ -138,6 +138,9 @@ def run(cmd, cwd, logfile, stdin=None, timeout=None):
         except subprocess.TimeoutExpired:
             out.write("\n*** devcompare: timed out\n")
             rc = -1
+        except OSError as e:
+            out.write(f"\n*** devcompare: cannot run {cmd[0]}: {e}\n")
+            rc = -1
     return rc, time.monotonic() - t0
 
 
@@ -157,11 +160,13 @@ def plan_builds(args, sha: dict[str, str], seqfile: Path
     """(label, sha, clone, reused) for A1..A<base-builds> and
     B1..B<head-builds>.  A clone in --work whose marker says it finished
     building this sha with this sequence, still checked out at it with no
-    tracked file changed, is reused, each by one label only; the rest are
-    new clones."""
+    tracked file changed, is reused, each by one label only (symlinks are
+    not followed); the rest are new clones."""
     pool = {}
-    for d in sorted({d.resolve() for d in args.work.iterdir()}):
+    for d in sorted(args.work.iterdir()):
         m = d / MARKER
+        if d.is_symlink():
+            continue
         if m.is_file() and m.read_text().startswith(git(d, "rev-parse",
                                                         "HEAD") + "\n") \
                 and not git(d, "status", "--porcelain",
@@ -841,8 +846,10 @@ def measure_simplifier(builds: dict[str, Path], report: Path, args) -> dict:
     expected = sorted(counts)
     reference = next(r for l, _, r in runs if l == "A1")
     problems += run_problems(runs, expected, counts)
+    whole = [x for x in runs if not run_problems([x], expected, counts)]
     result |= {"cases": len(expected),
-               "parity": parity(runs) if not problems else None,
+               "parity": parity(whole) if {l[0] for l, _, _ in whole}
+               == {"A", "B"} else None,
                "kinds": {c: outcome_kind(o)
                          for c, o in reference.outcomes.items()},
                "samples": {"screen": raw_samples(runs)}}
@@ -1110,14 +1117,15 @@ def write_timing_data(report: Path, t: dict) -> None:
         (report / "timing-cases.csv").unlink(missing_ok=True)
         return
     a = levels_alpha(t["alpha"], t["screen"])["cases"]
-    lines = ["id,workload,kind,geomean_A_us,geomean_B_us,ratio,p_screen,"
-             "p_confirm,upper95,detectable,verdict"]
+    lines = ["id,workload,kind,geomean_A_us,geomean_B_us,ratio_screen,"
+             "p_screen,ratio_confirm,p_confirm,upper95,detectable,verdict"]
     for c, r in t["screen"]["cases"].items():
         cr = (t["confirm"] or {}).get("cases", {}).get(c)
         sens = sensitivity(cr or r, a)
         lines.append(",".join([
             c, workload(c), t["kinds"].get(c, ""), f"{r['A'] * 1e6:.2f}",
             f"{r['B'] * 1e6:.2f}", f"{r['ratio']:.4f}", f"{r['p']:.3g}",
+            f"{cr['ratio']:.4f}" if cr else "",
             f"{cr['p']:.3g}" if cr else "", f"{sens['upper']:.4f}",
             f"{sens['detectable']:.4f}",
             t["verdicts"]["cases"].get(c, "")]))
@@ -1201,21 +1209,23 @@ def timing_section(t: dict, s: dict) -> list[str]:
     for c in sc["cases"]:
         counts.setdefault(workload(c), Counter())[t["kinds"][c]] += 1
     L += ["Workloads (CPU of one call of each of the workload's cases, "
-          "summed; geometric mean over builds; slowdown bounds at 95% "
-          "confidence; detectable = approximate slowdown one test at the "
-          "corrected level finds 9 times in 10, from confirmation noise if "
-          "rerun, else screening noise, ignoring the screening step):", "",
-          "| workload | cases | outcomes | A ms | B ms | B/A | p screen | "
-          "p confirm | at most | detectable |", "|---|---|---|---|---|---|"
-          "---|---|---|---|"]
+          "summed; A, B and B/A are screening's geometric means over "
+          "builds; at most = 95% upper bound on the slowdown; detectable = "
+          "approximate slowdown one test at the corrected level finds 9 "
+          "times in 10, ignoring the screening step; both from the "
+          "confirmation if the workload was rerun, else from screening):",
+          "", "| workload | cases | outcomes | A ms | B ms | B/A | p screen | "
+          "confirm B/A, p | at most | detectable |", "|---|---|---|---|---|"
+          "---|---|---|---|---|"]
     for w, r in sorted(sc["workloads"].items()):
         c = cf_.get("workloads", {}).get(w)
         sens = sensitivity(c or r, a["workloads"])
         kinds = ", ".join(f"{k} {n}" for k, n in sorted(counts[w].items()))
+        conf = f"{c['ratio']:.3f}, {c['p']:.2g}" if c else ""
         L.append(f"| `{w}` | {len(sc['members'][w])} | {kinds} | "
                  f"{r['A'] * 1e3:.1f} | {r['B'] * 1e3:.1f} | "
                  f"{r['ratio']:.3f} | {r['p']:.2g} | "
-                 f"{format(c['p'], '.2g') if c else ''} | "
+                 f"{conf} | "
                  f"{pct(sens['upper'])} | {pct(sens['detectable'])} |")
     cases = sc["cases"]
     for title, key in (("Largest B/A", lambda c: -cases[c]["ratio"]),

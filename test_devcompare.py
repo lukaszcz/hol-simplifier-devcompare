@@ -356,6 +356,21 @@ class BenchRuns(unittest.TestCase):
         self.assertFalse(r.complete)
         self.assertEqual(r.exit, -1)
 
+    def test_outcome_difference_is_reported_when_another_run_crashed(self):
+        b = run(BENCH_OUT.replace("GOALS 0  THM |- p", "GOALS 1 x"))
+        t = measure([(l, i, run(exit=1) if (l, i) == ("B2", 3)
+                      else b if l[0] == "B" else run())
+                     for i in range(1, 4) for l in LABELS])
+        self.assertTrue(t["problems"])
+        self.assertEqual(t["parity"]["outcome_differs"], ["asm/gvs/list.B"])
+
+    def test_command_that_cannot_start_fails_without_raising(self):
+        with tempfile.TemporaryDirectory() as d:
+            rc, _ = devcompare.run([str(Path(d) / "missing")], d,
+                                   Path(d) / "log")
+            self.assertIn("cannot run", (Path(d) / "log").read_text())
+        self.assertEqual(rc, -1)
+
     def test_failed_calibration_is_inconclusive(self):
         t = measure([], calibration=run(exit=1))
         self.assertEqual(t["problems"], ["calibration: A1 round 0: "
@@ -408,7 +423,8 @@ class RoundScheduling(unittest.TestCase):
 class BuildPool(unittest.TestCase):
     def test_only_clean_clones_at_the_marked_commit_are_reused(self):
         with tempfile.TemporaryDirectory() as d:
-            work, seq = Path(d), Path(d) / "seq"
+            work, seq = Path(d) / "work", Path(d) / "seq"
+            work.mkdir()
             seq.write_text("src/bool\n")
             g = lambda c, *a: subprocess.run(
                 ["git", "-C", str(c), "-c", "user.name=t", "-c",
@@ -421,16 +437,19 @@ class BuildPool(unittest.TestCase):
                 g(c, "add", "f")
                 g(c, "commit", "-qm", text, "--date=2000-01-01T00:00Z")
 
-            for name in ("ok", "moved", "edited"):
-                (work / name).mkdir()
-                g(work / name, "init", "-q")
-                commit(work / name, "1")
+            clones = [work / n for n in ("ok", "moved", "edited")]
+            clones.append(Path(d) / "elsewhere")
+            for c in clones:
+                c.mkdir()
+                g(c, "init", "-q")
+                commit(c, "1")
             sha = g(work / "ok", "rev-parse", "HEAD")
-            for name in ("ok", "moved", "edited"):
-                (work / name / devcompare.MARKER).write_text(
+            for c in clones:
+                (c / devcompare.MARKER).write_text(
                     devcompare.build_marker(sha, seq))
             commit(work / "moved", "2")
             (work / "edited" / "f").write_text("2")
+            (work / "link").symlink_to(Path(d) / "elsewhere")
             plan = devcompare.plan_builds(
                 Namespace(work=work, base_builds=2, head_builds=0),
                 {"A": sha, "B": sha}, seq)

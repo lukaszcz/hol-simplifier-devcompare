@@ -20,8 +20,10 @@ slower?  Usage, from a worktree:
   same source run at measurably different speeds (below).
 - Clones are deleted at the end unless `--keep`.  A finished clone carries
   a marker with its commit and the hash of its build sequence; a later run
-  with the same `--work` reuses every marked clone of the commit it needs
-  instead of building it again.
+  with the same `--work` reuses a clone whose marker matches the commit
+  and sequence it needs instead of building it again, if it is still checked out at that commit
+  with no tracked file changed; each clone serves one build, and symlinks
+  are not followed.
 
 ## Behaviour
 
@@ -116,12 +118,13 @@ The timing:
   its builds minus A's.
 - The whole suite is compared by a one-sided two-sample t test on the
   builds' mean log suite CPU.
-- A case or workload is first corrected for each build's shared shift
-  (the median, over all cases, of how far that build is from the case's
-  mean).  Its noise is then the variance of a side's mean: the shifts'
-  spread between builds of one side, the extra per-unit spread between
-  builds (estimated over all cases, or all workloads, together), and the
-  process noise of that unit divided by the rounds.  The one-sided test
+- A case or workload is tested on its uncorrected change, against the
+  variance of a side's mean: the spread between builds of one side of
+  each build's shared shift (the median, over all cases, of how far that
+  build is from the case's mean), the extra per-unit spread between
+  builds once that shift is removed (estimated over all cases, or all
+  workloads, together), and the process noise of that unit divided by
+  the rounds.  The one-sided test
   uses a t distribution with Welch–Satterthwaite degrees of freedom.
 - `--alpha` (0.05) is the nominal chance that some unchanged case,
   workload or the suite is reported slower: 0.4 α goes to the suite, 0.3 α to the
@@ -169,11 +172,13 @@ one in two runs of an unchanged B has one by chance.
   detectable slowdown; regressed and unresolved workloads and cases with
   their screening and confirmation B/A and p; the median detectable
   single-case slowdown; one row per workload (cases, outcome counts, CPU
-  on A and B, B/A, p on screening and confirmation, upper bound,
-  detectable slowdown); the cases with the largest and smallest B/A;
+  on A and B, B/A and p on screening, B/A and p on confirmation, upper
+  bound, detectable slowdown, the last two from the confirmation if the
+  workload was rerun); the cases with the largest and smallest B/A;
 - `timing.json`: every sample (per build and round), the tests and
   verdicts; `timing-cases.csv`: one line per case (geometric mean µs on
-  A and B, B/A, p, upper bound, detectable slowdown, verdict), for charts;
+  A and B, B/A and p on screening and on confirmation, upper bound,
+  detectable slowdown, verdict), for charts;
 - `bench/`: each benchmark process's output and the calibrated counts;
 - `summary.json`, theory and corpus diffs, logs.
 

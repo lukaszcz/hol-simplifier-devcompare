@@ -436,14 +436,16 @@ class BenchRuns(unittest.TestCase):
                                          "cases differ between runs"])
         self.assertEqual(timing_outcome(t), (False, True))
 
-    def test_proof_replay_left_open_on_a_is_reported(self):
-        text = BENCH_OUT.replace("DONE 2", "") + (
-            "BEGIN proof/list.C\nIN proof/list.C g\n"
-            "OUT proof/list.C GOALS 1 x THM |- c\n"
-            "TIME proof/list.C 1 0.5\nAFTER proof/list.C GOALS 1 x THM |- c\n"
-            "DONE 3\n")
-        t = measure([(l, i, run(text)) for i in range(1, 4) for l in LABELS],
-                    calibration=run(text))
+    def test_proof_replay_left_open_on_any_a_run_is_reported(self):
+        def text(goals):
+            return BENCH_OUT.replace("DONE 2", "") + (
+                f"BEGIN proof/list.C\nIN proof/list.C g\n"
+                f"OUT proof/list.C GOALS {goals} x THM |- c\n"
+                f"TIME proof/list.C 1 0.5\n"
+                f"AFTER proof/list.C GOALS {goals} x THM |- c\nDONE 3\n")
+        t = measure([(l, i, run(text(int(l == "A2" and i == 3))))
+                     for i in range(1, 4) for l in LABELS],
+                    calibration=run(text(0)))
         self.assertEqual(t["unproved_replays"], ["proof/list.C"])
         self.assertEqual(t["problems"], [])
 
@@ -583,7 +585,11 @@ class BenchRuns(unittest.TestCase):
                          "-m", "x"]):
                 subprocess.run(["git", *cmd], check=True)
             report.mkdir()
-            old = ("timing.json", "timing-cases.csv", "REPORT.md")
+            (report / "bench" / "confirm").mkdir(parents=True)
+            (report / "theory-diffs").mkdir()
+            old = ("timing.json", "timing-cases.csv", "REPORT.md",
+                   "corpus.diff", "bench/confirm/A1-1.out",
+                   "theory-diffs/x.diff")
             for f in old:
                 (report / f).write_text("earlier run\n")
             with mock.patch("sys.argv", ["devcompare", "--report", str(report),

@@ -276,8 +276,10 @@ The suite has about 1,200 cases.  One benchmark process takes about 95 CPU
 seconds: loading, the untimed calls, and the timed batches (in the
 calibration process each at least `--target-ms`, so at least 30 s in all;
 later processes time the calibrated counts, which can come in under it).
-One call of every case sums to about 1.4 s on develop, half of it in the 36 `heavy/gs` and `heavy/gvs`
-calls.  A run builds seven HOLs (about 4000 CPU-s each for
+One call of every case sums to 1.4–1.7 s on the control runs' base
+builds (the sum of every case's per-call time; it moves with the
+machine's load from run to run), about three quarters of it in the 36
+`heavy/gs` and `heavy/gvs` calls.  A run builds seven HOLs (about 4000 CPU-s each for
 src/, skipped for reused clones), then runs one calibration process, 35
 screening processes and, if anything is a candidate, 140 confirmation
 processes restricted to the candidates and anchors (each still loads

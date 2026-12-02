@@ -1007,8 +1007,9 @@ def measure_simplifier(builds: dict[str, Path], report: Path, args) -> dict:
     # A proof/ case is meant to replay a real proof; one that no longer
     # closes on A times something else and is reported.
     result["unproved_replays"] = sorted(
-        c for c, k in result["kinds"].items()
-        if workload(c) == "proof" and k != "proved")
+        {c for l, _, r in runs if l.startswith("A")
+         for c, o in r.outcomes.items()
+         if workload(c) == "proof" and outcome_kind(o) != "proved"})
     if problems:
         log(f"  timing incomplete: {problems[0]}")
         return result
@@ -1135,7 +1136,11 @@ def main():
     logs = report / "logs"
     for d in (args.work, report, logs):
         d.mkdir(parents=True, exist_ok=True)
-    for f in ("summary.json", "timing.json", "timing-cases.csv", "REPORT.md"):
+    for d in ("bench", "theory-diffs"):
+        if (report / d).exists():
+            shutil.rmtree(report / d)
+    for f in ("summary.json", "timing.json", "timing-cases.csv", "REPORT.md",
+              "corpus.diff"):
         (report / f).unlink(missing_ok=True)
     if args.seq:
         seqfile = args.seq.resolve()

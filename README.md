@@ -205,6 +205,37 @@ one in two runs of an unchanged B has one by chance.
 - `bench/`: each benchmark process's output and the calibrated counts;
 - `summary.json`, theory and corpus diffs, logs.
 
+## Controls
+
+Run through the normal entry point at the defaults (4 builds of A, 3 of
+B, 5 screening and 20 confirmation rounds), A being HOL develop at
+fbf76579b5, on a shared, loaded 64-core machine, with the checker at
+633d815 (later commits change only how malformed, partial and crashed
+runs are handled):
+
+| B | exit | suite B/A (95% at most) | regressed | unresolved | single case detectable after confirmation |
+|---|---|---|---|---|---|
+| develop again (7 separate builds) | 0 | 1.016 (+4.5%) | none | 1 workload | +6.8% |
+| one call 25 µs (~4%) slower, run beside another run | 0 | 0.990 (+1.5%) | none: **missed** | none | +9.7% |
+| the same, run alone | 0 | 1.012 (+2.4%) | none: **missed** | the planted case (+8.0%, p 0.0005) and 4 others | +6.2% |
+| every `SIMP_QCONV` 3% slower | 2 | 1.024 (+5.3%) | 18 workloads, 168 cases | 5 workloads, 107 cases | +6.0% |
+| HOL #2236 (9b2e77f646) | 2 | 0.973 (−0.0%) | 2 cases | 1 case | +9.6% |
+| HOL #2236 again | 0 | 0.961 (−1.4%) | none | 1 case | +6.5% |
+
+What they show: an unchanged B passed, a slowdown spread over many calls
+was caught, and a single case slowed by about 4% was not: that is below
+the single-case slowdown these runs detect 9 times in 10 (about 6–10%
+after confirmation), so a slowdown of one call smaller than that can
+pass.  The two cases flagged in the first #2236 run were not slower in
+the second (B/A 0.96 and 0.94 there): one had another calibrated call
+count in the second run, the other was slower in the first run's
+confirmation but not its screening.  A likely cause, not yet checked: a
+case's time depends on the process's heap state when it runs (what ran
+before it, how many calls a batch makes), which is the same in every
+round of a run, so such an effect repeats across rounds and builds
+without being a property of the code.  Rerun flagged cases in a fresh
+run before acting on them.
+
 ## Cost
 
 The suite has about 1,200 cases.  One benchmark process takes about 95 CPU

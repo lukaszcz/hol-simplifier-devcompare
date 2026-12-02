@@ -484,18 +484,21 @@ def run_problems(runs: list[Run], expected: list[str],
 
 def parity(runs: list[Run]) -> dict:
     """Compare inputs and outcomes over the runs that reached each case: a
-    case whose outcome varies between the A builds' runs is
-    nondeterministic; otherwise every B run must give A's outcome."""
+    case whose input or outcome varies between the A builds' runs is
+    nondeterministic; otherwise every B run must give A's input and
+    outcome."""
     nondet, differing, inputs = [], [], []
     for c in sorted({c for _, _, r in runs for c in r.inputs}):
         ins = [r.inputs[c] for _, _, r in runs if c in r.inputs]
+        a_ins = {r.inputs[c] for l, _, r in runs
+                 if l[0] == "A" and c in r.inputs}
         outs = [(label[0], r.outcomes[c]) for label, _, r in runs
                 if c in r.outcomes]
         a = [o for side, o in outs if side == "A"]
-        if len(set(ins)) > 1:
-            inputs.append(c)
-        elif len(set(a)) > 1:
+        if len(a_ins) > 1 or len(set(a)) > 1:
             nondet.append(c)
+        elif len(set(ins)) > 1:
+            inputs.append(c)
         elif a and any(o != a[0] for side, o in outs if side == "B"):
             differing.append(c)
     return {"input_differs": inputs, "outcome_differs": differing,
@@ -994,7 +997,8 @@ def measure_simplifier(builds: dict[str, Path], report: Path, args) -> dict:
     log("timing: calibrating calls per case")
     cal, problems = calibrate(builds["A1"], bench, args)
     counts = cal.calls
-    result = {"problems": problems, "parity": None, "alpha": args.alpha}
+    result = {"problems": problems, "parity": None, "alpha": args.alpha,
+              "unproved_replays": unproved_replays([("A1", 0, cal)])}
     if problems:
         log(f"  timing incomplete: {problems[0]}")
         return result

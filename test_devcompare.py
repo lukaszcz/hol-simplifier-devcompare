@@ -321,6 +321,13 @@ class BenchRuns(unittest.TestCase):
                     ("B", 2, b2)])
         self.assertEqual(p["outcome_differs"], ["asm/gvs/list.B"])
 
+    def test_input_varying_between_a_runs_is_nondeterministic(self):
+        a2 = run(BENCH_OUT.replace("IN conv/std_ss/list.A t1",
+                                   "IN conv/std_ss/list.A t2"))
+        p = parity([("A", 1, run()), ("A", 2, a2), ("B", 1, run())])
+        self.assertEqual(p["nondeterministic"], ["conv/std_ss/list.A"])
+        self.assertEqual(p["input_differs"], [])
+
     def test_different_input_is_reported(self):
         b = run(BENCH_OUT.replace("IN conv/std_ss/list.A t1",
                                   "IN conv/std_ss/list.A t2"))
@@ -602,6 +609,14 @@ class BenchRuns(unittest.TestCase):
                                       side_effect=devcompare.HarnessError("x")):
                 self.assertEqual(devcompare.main(), 4)
             self.assertEqual([f for f in old if (report / f).exists()], [])
+
+    def test_proof_replay_open_before_calibration_crashes_is_reported(self):
+        cal = run(BENCH_OUT.replace("DONE 2", "") + (
+            "BEGIN proof/list.C\nIN proof/list.C g\n"
+            "OUT proof/list.C GOALS 1 x THM |- c\n"), exit=1)
+        t = measure([], calibration=cal)
+        self.assertEqual(t["unproved_replays"], ["proof/list.C"])
+        self.assertTrue(t["problems"])
 
     def test_failed_calibration_is_inconclusive(self):
         t = measure([], calibration=run(exit=1))

@@ -223,6 +223,10 @@ one in two runs of an unchanged B has one by chance.
 - `bench/`: each benchmark process's output and the calibrated counts;
 - `summary.json`, theory and corpus diffs, logs.
 
+A run first deletes the previous run's outputs from `--report`,
+including all of `bench/` and `theory-diffs/`, so keep nothing else
+there.
+
 ## Controls
 
 Run through the normal entry point at the defaults (4 builds of A, 3 of

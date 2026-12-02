@@ -18,12 +18,13 @@ slower?  Usage, from a worktree:
   with `-j --jobs` each.  The builds only provide the HOLs; their time is
   not compared.  Separate builds are needed because two builds of the
   same source run at measurably different speeds (below).
-- Clones are deleted at the end unless `--keep`.  A finished clone carries
-  a marker with its commit and the hash of its build sequence; a later run
-  with the same `--work` reuses a clone whose marker matches the commit
-  and sequence it needs instead of building it again, if it is still checked out at that commit
-  with no tracked file changed; each clone serves one build, and symlinks
-  are not followed.
+- A finished clone carries a marker with its commit and the hash of its
+  build sequence.  A run reuses a clone in `--work` whose marker matches
+  the commit and sequence it needs instead of building it again, if it is
+  a repository of its own (not a symlink), still checked out at that
+  commit with no tracked file changed; each clone serves one build.
+  Clones the run built are deleted at the end unless `--keep`; reused
+  clones are left in place.
 
 ## Behaviour
 
@@ -149,10 +150,12 @@ The timing:
   from screening's makes the result incomplete.
 
 Not slower is not the same as equal.  For the suite and every case and
-workload the report gives the 95% upper bound on its slowdown (B is at
-most that much slower, given this noise) and the slowdown this run would
-detect about 9 times in 10 at its corrected level (an approximation that
-takes the estimated noise as known and ignores the screening step).  An unflagged unit with a
+workload the report gives a 95% upper bound on its slowdown (B is at most
+that much slower, given this noise) and the slowdown this run would
+detect about 9 times in 10 at its corrected level.  For cases and
+workloads both are approximations, per unit and nominal: they take the
+estimated noise as known, ignore the screening step, and for a rerun unit
+use its confirmation after it was selected.  An unflagged unit with a
 large detectable slowdown was measured too noisily to say much about it;
 more builds (`--base-builds`, `--head-builds`) shrink the build part of
 the noise, more rounds only the process part.

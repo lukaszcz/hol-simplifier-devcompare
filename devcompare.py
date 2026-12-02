@@ -10,9 +10,9 @@ HEAD, both resolved in --repo.  A is built --base-builds times and B
 --head-builds times, each a separate clone (`git clone --shared` from the
 main worktree) configured and built with the same build sequence (default:
 the full src/ sequence, no selftests, no examples), two at a time with
---jobs cores each.  With --keep the clones stay in --work, and a later run
-reuses a finished clone of the same commit and sequence instead of building
-it again.
+--jobs cores each.  A run reuses a finished clone in --work of the same
+commit and sequence instead of building it again; with --keep the clones
+it built stay there too.
 
 Behaviour:
 
@@ -155,23 +155,34 @@ def build_marker(sha: str, seqfile: Path) -> str:
     return f"{sha}\n{hashlib.sha256(seqfile.read_bytes()).hexdigest()}\n"
 
 
+def reusable(d: Path) -> bool:
+    """A finished clone of its own (not a symlink, nor a directory of an
+    enclosing repository), at the commit its marker names, with no
+    tracked file changed."""
+    m = d / MARKER
+    if d.is_symlink() or m.is_symlink() or not m.is_file():
+        return False
+    try:
+        return (Path(git(d, "rev-parse", "--show-toplevel")) == d.resolve()
+                and m.read_text().startswith(git(d, "rev-parse", "HEAD")
+                                             + "\n")
+                and not git(d, "status", "--porcelain",
+                            "--untracked-files=no"))
+    except subprocess.CalledProcessError:
+        return False
+
+
 def plan_builds(args, sha: dict[str, str], seqfile: Path
                 ) -> list[tuple[str, str, Path, bool]]:
     """(label, sha, clone, reused) for A1..A<base-builds> and
     B1..B<head-builds>.  A clone in --work whose marker says it finished
     building this sha with this sequence, still checked out at it with no
-    tracked file changed, is reused, each by one label only (symlinks are
-    not followed); the rest are new clones."""
+    tracked file changed, is reused, each by one label only; the rest are
+    new clones."""
     pool = {}
     for d in sorted(args.work.iterdir()):
-        m = d / MARKER
-        if d.is_symlink():
-            continue
-        if m.is_file() and m.read_text().startswith(git(d, "rev-parse",
-                                                        "HEAD") + "\n") \
-                and not git(d, "status", "--porcelain",
-                            "--untracked-files=no"):
-            pool.setdefault(m.read_text(), []).append(d)
+        if reusable(d):
+            pool.setdefault((d / MARKER).read_text(), []).append(d)
     taken = {d.name for d in args.work.iterdir()}
     plan = []
     for side, k in (("A", args.base_builds), ("B", args.head_builds)):
@@ -745,7 +756,7 @@ def verdicts(screen: dict, confirm: dict | None, alpha: float) -> dict:
 
 
 def sensitivity(t: dict, alpha_one: float) -> dict:
-    """95% upper bound on the slowdown, and approximately the slowdown a
+    """Approximate 95% upper bound on the slowdown, and the slowdown a
     test at alpha_one detects 9 times in 10 (taking the estimated SE as
     known), both as fractions."""
     if not t["se"]:
@@ -939,13 +950,17 @@ def main():
     ap.add_argument("--bench-timeout", type=float, default=3600,
                     help="seconds a benchmark process may run")
     ap.add_argument("--keep", action="store_true",
-                    help="keep the built clones (a later run with the same "
-                    "--work reuses them)")
+                    help="keep the clones this run built (a later run with "
+                    "the same --work reuses them; reused clones are never "
+                    "deleted)")
     args = ap.parse_args()
     for name in ("base_builds", "head_builds", "rounds", "confirm_rounds"):
         if getattr(args, name) < 2:
             ap.error(f"--{name.replace('_', '-')} needs at least 2, got "
                      f"{getattr(args, name)}")
+    if not 0 < args.target_ms < math.inf:
+        ap.error(f"--target-ms must be positive and finite, got "
+                 f"{args.target_ms}")
     if not 0 < args.alpha < 1:
         ap.error(f"--alpha must be between 0 and 1, got {args.alpha}")
 
@@ -988,6 +1003,7 @@ def main():
             log(f"  {b['side']} {b['dir']}: " + ("reused" if b["reused"] else
                 f"exit {b['exit']}, {b['wall']:.0f}s wall"))
         clones = {b["side"]: Path(b["dir"]) for b in builds}
+        new = [clones[b["side"]] for b in builds if not b["reused"]]
         behaviour = compare_behaviour({"A": clones["A1"], "B": clones["B1"]},
                                       report, logs, args)
         timing = measure_simplifier(clones, report, args)
@@ -997,7 +1013,7 @@ def main():
         (report / "summary.json").write_text(json.dumps(summary, indent=1))
         return 4
     if not args.keep:
-        for c in clones.values():
+        for c in new:
             shutil.rmtree(c)
 
     summary["builds"] = builds
@@ -1210,7 +1226,8 @@ def timing_section(t: dict, s: dict) -> list[str]:
         counts.setdefault(workload(c), Counter())[t["kinds"][c]] += 1
     L += ["Workloads (CPU of one call of each of the workload's cases, "
           "summed; A, B and B/A are screening's geometric means over "
-          "builds; at most = 95% upper bound on the slowdown; detectable = "
+          "builds; at most = approximate per-workload 95% upper bound on the "
+          "slowdown; detectable = "
           "approximate slowdown one test at the corrected level finds 9 "
           "times in 10, ignoring the screening step; both from the "
           "confirmation if the workload was rerun, else from screening):",

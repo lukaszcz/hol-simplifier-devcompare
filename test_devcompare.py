@@ -393,11 +393,14 @@ def measure(runs, calibration=None, confirmation=()):
 
 class RoundScheduling(unittest.TestCase):
     def test_processes_of_a_round_start_together_one_round_at_a_time(self):
-        starts, ends, lock = {}, {}, threading.Lock()
+        starts, ends = {}, {}
+        # Fails with BrokenBarrierError unless a round's three processes
+        # are all running at once.
+        barrier = threading.Barrier(3, timeout=10)
 
         def fake_run_bench(clone, outfile, only, counts, args):
-            with lock:
-                starts[outfile.stem] = time.monotonic()
+            barrier.wait()
+            starts[outfile.stem] = time.monotonic()
             time.sleep(0.05 if clone == "A1" else 0.15)
             ends[outfile.stem] = time.monotonic()
             return run()
@@ -410,18 +413,14 @@ class RoundScheduling(unittest.TestCase):
         self.assertEqual([(l, i) for l, i, _ in runs],
                          [(l, i) for l in ("A1", "A2", "B1")
                           for i in (1, 2, 3)])
-        for i in (1, 2, 3):
-            t = [starts[f"{l}-{i}"] for l in ("A1", "A2", "B1")]
-            self.assertLess(max(t) - min(t), 0.04)
         for i in (1, 2):
             self.assertGreaterEqual(
                 starts[f"A1-{i + 1}"],
                 max(ends[f"{l}-{i}"] for l in ("A1", "A2", "B1")))
 
 
-
 class BuildPool(unittest.TestCase):
-    def test_only_clean_clones_at_the_marked_commit_are_reused(self):
+    def test_only_own_clean_clones_at_the_marked_commit_are_reused(self):
         with tempfile.TemporaryDirectory() as d:
             work, seq = Path(d) / "work", Path(d) / "seq"
             work.mkdir()
@@ -438,9 +437,9 @@ class BuildPool(unittest.TestCase):
                 g(c, "commit", "-qm", text, "--date=2000-01-01T00:00Z")
 
             clones = [work / n for n in ("ok", "moved", "edited")]
-            clones.append(Path(d) / "elsewhere")
+            clones += [Path(d) / "elsewhere", work]
             for c in clones:
-                c.mkdir()
+                c.mkdir(exist_ok=True)
                 g(c, "init", "-q")
                 commit(c, "1")
             sha = g(work / "ok", "rev-parse", "HEAD")
@@ -450,6 +449,15 @@ class BuildPool(unittest.TestCase):
             commit(work / "moved", "2")
             (work / "edited" / "f").write_text("2")
             (work / "link").symlink_to(Path(d) / "elsewhere")
+            # a leftover directory inside the clean, marked work repository
+            (work / "orphan").mkdir()
+            (work / "orphan" / devcompare.MARKER).write_text(
+                devcompare.build_marker(sha, seq))
+            (work / "relinked").mkdir()
+            g(work / "relinked", "init", "-q")
+            commit(work / "relinked", "1")
+            (work / "relinked" / devcompare.MARKER).symlink_to(
+                work / "ok" / devcompare.MARKER)
             plan = devcompare.plan_builds(
                 Namespace(work=work, base_builds=2, head_builds=0),
                 {"A": sha, "B": sha}, seq)

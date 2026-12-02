@@ -224,33 +224,49 @@ one in two runs of an unchanged B has one by chance.
 ## Controls
 
 Run through the normal entry point at the defaults (4 builds of A, 3 of
-B, 5 screening and 20 confirmation rounds), A being HOL develop at
-fbf76579b5, on a shared, loaded 64-core machine, with the checker at
-633d815 (later commits change only how malformed, partial and crashed
-runs are handled):
+B, 5 screening and 20 confirmation rounds), one at a time, A being HOL
+develop at fbf76579b5, on a shared, loaded 64-core machine, with the
+checker at 3dc24d1.  Later commits change only error paths and docs:
+replaying every run's saved process output through the later code
+gives identical tests and verdicts, and the benchmark prints identical
+case order, inputs and outcomes.
 
-| B | exit | suite B/A (95% at most) | regressed | unresolved | single case detectable after confirmation |
+| B | exit | suite B/A (95% at most) | regressed | unresolved | single case detectable after confirmation (median) |
 |---|---|---|---|---|---|
-| develop again (7 separate builds) | 0 | 1.016 (+4.5%) | none | 1 workload | +6.8% |
-| one call 25 µs (~4%) slower, run beside another run | 0 | 0.990 (+1.5%) | none: **missed** | none | +9.7% |
-| the same, run alone | 0 | 1.012 (+2.4%) | none: **missed** | the planted case (+8.0%, p 0.0005) and 4 others | +6.2% |
-| every `SIMP_QCONV` 3% slower | 2 | 1.024 (+5.3%) | 18 workloads, 168 cases | 5 workloads, 107 cases | +6.0% |
-| HOL #2236 (9b2e77f646) | 2 | 0.973 (−0.0%) | 2 cases | 1 case | +9.6% |
-| HOL #2236 again | 0 | 0.961 (−1.4%) | none | 1 case | +6.5% |
+| develop again (7 separate builds) | 0 | 1.015 (+2.9%) | none | 1 workload | +12.4% |
+| one call (`SIMP_CONV (srw_ss())` on `(x + 10) MOD 5`) 25 µs, about 5%, slower | 0 | 1.022 (+4.8%) | none: **missed** | none | +11.0% |
+| every `SIMP_QCONV` 3% slower | 2 | 1.013 (+2.8%) | 16 workloads, 51 cases | 3 workloads, 35 cases | +8.9% |
+| HOL #2236 (9b2e77f646) | 0 | 0.962 (−2.6%) | none | none | +19.3% (9 cases rerun) |
+| HOL #2236 again | 0 | 0.975 (−0.9%) | none | 2 workloads, 1 case | +11.6% |
 
-What they show: an unchanged B passed, a slowdown spread over many calls
-was caught, and a single case slowed by about 4% was not: that is below
-the single-case slowdown these runs detect 9 times in 10 (about 6–10%
-after confirmation), so a slowdown of one call smaller than that can
-pass.  The two cases flagged in the first #2236 run were not slower in
-the second (B/A 0.96 and 0.94 there): one had another calibrated call
-count in the second run, the other was slower in the first run's
-confirmation but not its screening.  A likely cause, not yet checked: a
-case's time depends on the process's heap state when it runs (what ran
-before it, how many calls a batch makes), which is the same in every
-round of a run, so such an effect repeats across rounds and builds
-without being a property of the code.  Rerun flagged cases in a fresh
-run before acting on them.
+A separate targeted check of the single slowed call, with settings fixed
+before it ran and not tuned afterwards: 7 builds of A, 6 of B (3 extra
+builds, about 11 minutes of wall time each at `-j 8`), 5 screening and
+60 confirmation rounds (`--base-builds 7 --head-builds 6
+--confirm-rounds 60`), 29 minutes of timing.  The planted case was again
+a candidate (screening 1.073, p 0.0036) and again not confirmed:
+1.035 at p 0.00032 against a corrected level of 1.25e-5, just outside
+unresolved (0.05/180); its detectable slowdown there was +5.7% and its
+95% upper bound +5.2%.  The run exited 2 on the suite alone (B/A 1.027,
+p 0.017 against 0.02), which the plant cannot cause: it adds 25 µs to
+a suite of about 1.7 s per round.  That is a false alarm of the suite
+test, whose nominal rate is 2%; the builds' mean suite times overlap
+(A 1.66–1.78 s, B 1.70–1.77 s), so a few builds landing slow on one
+side is enough.  So even with more builds and rounds, one run does not
+confirm a slowdown of about 4% in a single cheap call.
+
+What they show: an unchanged B passed, and a slowdown spread over many
+calls was caught by the case and workload tests (not by the suite test,
+whose B/A of 1.013 stayed within the noise).  The single slowed call was
+missed: screening ranked it first of all cases (B/A 1.10, p 5e-5), but in
+confirmation it measured 1.041 (p 0.0055) against a corrected level of
+1.25e-5, and its detectable slowdown there was +9.6%; its 95% upper
+bound (+6.7%) does not exclude the planted slowdown.  At the defaults a
+slowdown of a few percent in one call can pass; an earlier design missed
+the same plant twice.  The two #2236 cases an earlier design flagged
+(`goal/SIMP_TAC/bool.ABS_REP_THM`, `conv/bool_ss/bool.IMP_CONG`) were
+not slower in either run here (B/A 0.98 and 0.92 in the first; 0.98 and
+0.99 in the second's confirmation).
 
 ## Cost
 

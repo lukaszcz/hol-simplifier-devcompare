@@ -1,5 +1,6 @@
 """Tests for devcompare: python3 -m unittest"""
 
+import json
 import math
 import os
 import random
@@ -639,6 +640,56 @@ class BenchRuns(unittest.TestCase):
                 self.assertEqual(devcompare.main(), 4)
             self.assertEqual([f for f in old if (report / f).exists()], [])
 
+    def test_sequence_in_a_reused_report(self):
+        for location in ("external", "report", "alias", "default", "cycle"):
+            with self.subTest(location=location), \
+                    tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                repo, report = root / "repo", root / "report"
+                report.mkdir()
+                report_seq = report / "build-sequence"
+                external_seq = root / "custom-sequence"
+                sequence = "src/bool\n"
+                if location in ("external", "default", "cycle"):
+                    external_seq.write_text(sequence)
+                    seq = external_seq
+                    if location == "external":
+                        report_seq.write_text(devcompare.SRC_SEQUENCE)
+                    elif location == "cycle":
+                        report_seq.symlink_to(report_seq.name)
+                    else:
+                        report_seq.symlink_to(external_seq)
+                else:
+                    report_seq.write_text(sequence)
+                    seq = report_seq
+                    if location == "alias":
+                        external_seq.symlink_to(report_seq)
+                        seq = external_seq
+                argv = ["devcompare", "--report", str(report), "--repo",
+                        str(repo), "--base", "HEAD"]
+                if location != "default":
+                    argv += ["--seq", str(seq)]
+                with mock.patch("sys.argv", argv), \
+                        mock.patch.object(devcompare, "git", side_effect=[
+                            str(repo), str(repo / ".git"), "a", "b"]), \
+                        mock.patch.object(devcompare, "plan_builds",
+                                          side_effect=devcompare.HarnessError(
+                                              "stop before building")) as plan:
+                    self.assertEqual(devcompare.main(), 4)
+                self.assertEqual(seq.read_text(), sequence)
+                if location in ("external", "cycle"):
+                    self.assertFalse(report_seq.exists())
+                    self.assertFalse(report_seq.is_symlink())
+                if location == "default":
+                    self.assertFalse(report_seq.is_symlink())
+                    self.assertEqual(plan.call_args.args[2], report_seq)
+                    sequence = devcompare.SRC_SEQUENCE
+                    self.assertEqual(report_seq.read_text(), sequence)
+                else:
+                    self.assertEqual(plan.call_args.args[2], seq.resolve())
+                summary = json.loads((report / "summary.json").read_text())
+                self.assertEqual(summary["sequence"], sequence)
+
     def test_proof_replay_open_before_calibration_crashes_is_reported(self):
         cal = run(BENCH_OUT.replace("DONE 2", "") + (
             "BEGIN proof/list.C\nIN proof/list.C g\n"
@@ -744,7 +795,9 @@ class BuildPool(unittest.TestCase):
                 g(c, "add", "f")
                 g(c, "commit", "-qm", text, "--date=2000-01-01T00:00Z")
 
-            clones = [work / n for n in ("ok", "moved", "edited")]
+            clones = [work / n for n in
+                      ("ok", "moved", "edited", "missing", "no-execute",
+                       "no-search")]
             clones += [Path(d) / "elsewhere", work]
             for c in clones:
                 c.mkdir(exist_ok=True)
@@ -766,9 +819,22 @@ class BuildPool(unittest.TestCase):
             commit(work / "relinked", "1")
             (work / "relinked" / devcompare.MARKER).symlink_to(
                 work / "ok" / devcompare.MARKER)
-            plan = devcompare.plan_builds(
-                Namespace(work=work, base_builds=2, head_builds=0),
-                {"A": sha, "B": sha}, seq)
+            for c in clones + [work / "orphan", work / "relinked"]:
+                hol = c / "bin" / "hol"
+                hol.parent.mkdir()
+                hol.touch()
+                hol.chmod(0o755)
+            (work / "missing" / "bin" / "hol").unlink()
+            (work / "no-execute" / "bin" / "hol").chmod(0o644)
+            no_search = work / "no-search" / "bin"
+            (no_search / "hol").chmod(0o644)
+            no_search.chmod(0)
+            try:
+                plan = devcompare.plan_builds(
+                    Namespace(work=work, base_builds=2, head_builds=0),
+                    {"A": sha, "B": sha}, seq)
+            finally:
+                no_search.chmod(0o755)
         self.assertEqual([(l, p.name, r) for l, _, p, r in plan],
                          [("A1", "ok", True),
                           ("A2", f"{sha[:12]}-1", False)])

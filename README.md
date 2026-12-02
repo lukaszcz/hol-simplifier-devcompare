@@ -22,7 +22,8 @@ slower?  Usage, from a worktree:
   build sequence.  A run reuses a clone in `--work` whose marker matches
   the commit and sequence it needs instead of building it again, if it is
   a repository of its own (not a symlink), still checked out at that
-  commit with no tracked file changed; each clone serves one build.
+  commit with no tracked file changed and with an executable `bin/hol`.
+  Each clone serves one build.
   Clones the run built are deleted at the end unless `--keep`; reused
   clones are left in place.
 
@@ -52,7 +53,7 @@ on one input, with a stable ID `<workload>/<input>`, e.g.
 | `conv/<simpset>` | `SIMP_CONV ss []`, ss = `bool_ss`, `std_ss`, `srw_ss()` and the theory's own (`list_ss`, `arith_ss`, `int_ss`, `real_ss`, ...) | a theorem statement |
 | `rule/SIMP_RULE` | `SIMP_RULE ss thl`, theory's simpset and a short rewrite list of its lemmas | the theorem |
 | `goal/{simp,rw,SIMP_TAC}` | tactic, no theorems | the statement as a goal |
-| `thms/{simp,fs,gvs}` | tactic with the theory's rewrite list | the statement as a goal (fs, gvs: with its hypotheses as assumptions) |
+| `thms/{simp,fs,gvs}` | tactic with the theory's rewrite list | For `simp`, the statement as a goal with no assumptions. For `fs` and `gvs`, strip leading universal quantifiers and implications, taking the antecedents' conjuncts as assumptions. |
 | `asm/{ASM_SIMP_TAC,FULL_SIMP_TAC,fs,rfs,gs,gvs}` | assumption-using tactics | `!x. A1 /\ A2 ==> C` as the goal `C` under assumptions `A1`, `A2` |
 | `ind/{simp,fs,gvs}` | tactic | the step goals of `Induct` on the statement (inductive hypothesis as assumption) |
 | `heavy/{fs,gs,gvs,ASM_SIMP_TAC}` | tactic | one statement's goal with all the theory's other sampled statements and hypotheses as assumptions |
@@ -223,7 +224,9 @@ one in two runs of an unchanged B has one by chance.
   timing are not in it, and it is not written when the timing stopped
   before screening;
 - `bench/`: each benchmark process's output and the calibrated counts;
-- `summary.json`, theory and corpus diffs, logs.
+- `summary.json` records the active build sequence. Default runs also
+  write it to `build-sequence`.
+- Theory and corpus diffs, logs.
 
 A run first deletes the previous run's outputs from `--report`,
 including all of `bench/`, `theory-diffs/` and `logs/`, so keep nothing else

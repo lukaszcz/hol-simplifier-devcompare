@@ -1160,10 +1160,10 @@ def main():
     for f in ("summary.json", "timing.json", "timing-cases.csv", "REPORT.md",
               "corpus.diff", "corpus-A.out", "corpus-B.out"):
         (report / f).unlink(missing_ok=True)
-    if args.seq is None:
-        seqfile.write_text(SRC_SEQUENCE)
-    elif seqfile != report_seq.resolve():
+    if args.seq is None or seqfile != report_seq.resolve():
         report_seq.unlink(missing_ok=True)
+    if args.seq is None:
+        report_seq.write_text(SRC_SEQUENCE)
     log(f"A = {sha['A']}  B = {sha['B']}  -j{args.jobs} per build")
 
     summary = {"A": sha["A"], "B": sha["B"], "jobs": args.jobs,

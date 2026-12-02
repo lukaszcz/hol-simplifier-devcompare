@@ -640,8 +640,8 @@ class BenchRuns(unittest.TestCase):
                 self.assertEqual(devcompare.main(), 4)
             self.assertEqual([f for f in old if (report / f).exists()], [])
 
-    def test_explicit_sequence_in_a_reused_report(self):
-        for location in ("external", "report", "alias"):
+    def test_sequence_in_a_reused_report(self):
+        for location in ("external", "report", "alias", "default"):
             with self.subTest(location=location), \
                     tempfile.TemporaryDirectory() as d:
                 root = Path(d)
@@ -650,10 +650,13 @@ class BenchRuns(unittest.TestCase):
                 report_seq = report / "build-sequence"
                 external_seq = root / "custom-sequence"
                 sequence = "src/bool\n"
-                if location == "external":
-                    report_seq.write_text(devcompare.SRC_SEQUENCE)
+                if location in ("external", "default"):
                     external_seq.write_text(sequence)
                     seq = external_seq
+                    if location == "external":
+                        report_seq.write_text(devcompare.SRC_SEQUENCE)
+                    else:
+                        report_seq.symlink_to(external_seq)
                 else:
                     report_seq.write_text(sequence)
                     seq = report_seq
@@ -661,7 +664,9 @@ class BenchRuns(unittest.TestCase):
                         external_seq.symlink_to(report_seq)
                         seq = external_seq
                 argv = ["devcompare", "--report", str(report), "--repo",
-                        str(repo), "--base", "HEAD", "--seq", str(seq)]
+                        str(repo), "--base", "HEAD"]
+                if location != "default":
+                    argv += ["--seq", str(seq)]
                 with mock.patch("sys.argv", argv), \
                         mock.patch.object(devcompare, "git", side_effect=[
                             str(repo), str(repo / ".git"), "a", "b"]), \
@@ -669,9 +674,15 @@ class BenchRuns(unittest.TestCase):
                                           side_effect=devcompare.HarnessError(
                                               "stop before building")) as plan:
                     self.assertEqual(devcompare.main(), 4)
-                self.assertEqual(plan.call_args.args[2], seq.resolve())
                 self.assertEqual(seq.read_text(), sequence)
                 self.assertEqual(report_seq.exists(), location != "external")
+                if location == "default":
+                    self.assertFalse(report_seq.is_symlink())
+                    self.assertEqual(plan.call_args.args[2], report_seq)
+                    sequence = devcompare.SRC_SEQUENCE
+                    self.assertEqual(report_seq.read_text(), sequence)
+                else:
+                    self.assertEqual(plan.call_args.args[2], seq.resolve())
                 summary = json.loads((report / "summary.json").read_text())
                 self.assertEqual(summary["sequence"], sequence)
 
@@ -780,7 +791,8 @@ class BuildPool(unittest.TestCase):
                 g(c, "add", "f")
                 g(c, "commit", "-qm", text, "--date=2000-01-01T00:00Z")
 
-            clones = [work / n for n in ("ok", "moved", "edited", "missing")]
+            clones = [work / n for n in
+                      ("ok", "moved", "edited", "missing", "no-execute")]
             clones += [Path(d) / "elsewhere", work]
             for c in clones:
                 c.mkdir(exist_ok=True)
@@ -808,6 +820,7 @@ class BuildPool(unittest.TestCase):
                 hol.touch()
                 hol.chmod(0o755)
             (work / "missing" / "bin" / "hol").unlink()
+            (work / "no-execute" / "bin" / "hol").chmod(0o644)
             plan = devcompare.plan_builds(
                 Namespace(work=work, base_builds=2, head_builds=0),
                 {"A": sha, "B": sha}, seq)

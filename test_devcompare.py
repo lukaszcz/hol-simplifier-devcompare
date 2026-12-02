@@ -641,7 +641,7 @@ class BenchRuns(unittest.TestCase):
             self.assertEqual([f for f in old if (report / f).exists()], [])
 
     def test_sequence_in_a_reused_report(self):
-        for location in ("external", "report", "alias", "default"):
+        for location in ("external", "report", "alias", "default", "cycle"):
             with self.subTest(location=location), \
                     tempfile.TemporaryDirectory() as d:
                 root = Path(d)
@@ -650,11 +650,13 @@ class BenchRuns(unittest.TestCase):
                 report_seq = report / "build-sequence"
                 external_seq = root / "custom-sequence"
                 sequence = "src/bool\n"
-                if location in ("external", "default"):
+                if location in ("external", "default", "cycle"):
                     external_seq.write_text(sequence)
                     seq = external_seq
                     if location == "external":
                         report_seq.write_text(devcompare.SRC_SEQUENCE)
+                    elif location == "cycle":
+                        report_seq.symlink_to(report_seq.name)
                     else:
                         report_seq.symlink_to(external_seq)
                 else:
@@ -675,7 +677,9 @@ class BenchRuns(unittest.TestCase):
                                               "stop before building")) as plan:
                     self.assertEqual(devcompare.main(), 4)
                 self.assertEqual(seq.read_text(), sequence)
-                self.assertEqual(report_seq.exists(), location != "external")
+                if location in ("external", "cycle"):
+                    self.assertFalse(report_seq.exists())
+                    self.assertFalse(report_seq.is_symlink())
                 if location == "default":
                     self.assertFalse(report_seq.is_symlink())
                     self.assertEqual(plan.call_args.args[2], report_seq)

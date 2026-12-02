@@ -1160,7 +1160,8 @@ def main():
     for f in ("summary.json", "timing.json", "timing-cases.csv", "REPORT.md",
               "corpus.diff", "corpus-A.out", "corpus-B.out"):
         (report / f).unlink(missing_ok=True)
-    if args.seq is None or seqfile != report_seq.resolve():
+    if (args.seq is None or not report_seq.is_file() or
+            seqfile != report_seq.resolve()):
         report_seq.unlink(missing_ok=True)
     if args.seq is None:
         report_seq.write_text(SRC_SEQUENCE)

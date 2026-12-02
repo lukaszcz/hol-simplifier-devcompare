@@ -1135,6 +1135,8 @@ def main():
     logs = report / "logs"
     for d in (args.work, report, logs):
         d.mkdir(parents=True, exist_ok=True)
+    for f in ("summary.json", "timing.json", "timing-cases.csv", "REPORT.md"):
+        (report / f).unlink(missing_ok=True)
     if args.seq:
         seqfile = args.seq.resolve()
     else:
@@ -1295,7 +1297,6 @@ def write_timing_data(report: Path, t: dict) -> None:
                                "kinds")},
         indent=0, default=dataclasses.asdict))
     if "screen" not in t:
-        (report / "timing-cases.csv").unlink(missing_ok=True)
         return
     a = levels_alpha(t["alpha"], t["screen"])["cases"]
     lines = ["id,workload,kind,geomean_A_us,geomean_B_us,ratio_screen,"

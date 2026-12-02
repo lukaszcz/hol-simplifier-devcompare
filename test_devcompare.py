@@ -572,11 +572,25 @@ class BenchRuns(unittest.TestCase):
             self.assertIn("cannot run", (Path(d) / "log").read_text())
         self.assertEqual(rc, -1)
 
-    def test_failed_screening_leaves_no_earlier_case_rows(self):
+    def test_a_failed_run_leaves_no_earlier_results(self):
         with tempfile.TemporaryDirectory() as d:
-            (Path(d) / "timing-cases.csv").write_text("old rows\n")
-            devcompare.write_timing_data(Path(d), {"problems": ["x"]})
-            self.assertFalse((Path(d) / "timing-cases.csv").exists())
+            repo, report = Path(d) / "repo", Path(d) / "report"
+            for cmd in (["init", "-q", str(repo)],
+                        ["-C", str(repo), "-c", "user.name=t", "-c",
+                         "user.email=t@t", "commit", "-q", "--allow-empty",
+                         "-m", "x"]):
+                subprocess.run(["git", *cmd], check=True)
+            report.mkdir()
+            old = ("timing.json", "timing-cases.csv", "REPORT.md")
+            for f in old:
+                (report / f).write_text("earlier run\n")
+            with mock.patch("sys.argv", ["devcompare", "--report", str(report),
+                                         "--repo", str(repo), "--base", "HEAD",
+                                         "--work", str(Path(d) / "work")]), \
+                    mock.patch.object(devcompare, "plan_builds",
+                                      side_effect=devcompare.HarnessError("x")):
+                self.assertEqual(devcompare.main(), 4)
+            self.assertEqual([f for f in old if (report / f).exists()], [])
 
     def test_failed_calibration_is_inconclusive(self):
         t = measure([], calibration=run(exit=1))
@@ -613,10 +627,13 @@ class BenchOrder(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             only = Path(d) / "only.txt"
             only.write_text("".join(c + "\n" for c in ids))
-            orders = [list(devcompare.run_bench(
+            runs = [devcompare.run_bench(
                 Path(os.environ["DEVCMP_TEST_HOL"]).resolve(),
-                Path(d) / f"{seed}.out", only, None, args, seed).seconds)
+                Path(d) / f"{seed}.out", only, None, args, seed)
                 for seed in (None, 0, 1)]
+        self.assertEqual([(r.complete, r.errors) for r in runs],
+                         [(True, [])] * 3)
+        orders = [list(r.seconds) for r in runs]
         self.assertEqual([sorted(o) for o in orders], [sorted(ids)] * 3)
         self.assertEqual(len({tuple(o) for o in orders}), 3, orders)
 

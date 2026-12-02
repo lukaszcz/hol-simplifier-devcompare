@@ -472,7 +472,12 @@ val counts =
       NONE => NONE
     | SOME file =>
       SOME (map (fn l => case String.tokens Char.isSpace l of
-                             [id, n] => (id, valOf (Int.fromString n))
+                             [id, n] =>
+                             (case Int.fromString n of
+                                  SOME k => if k > 0 andalso Int.toString k = n
+                                            then (id, k)
+                                            else raise Fail ("bench: bad count line " ^ l)
+                                | NONE => raise Fail ("bench: bad count line " ^ l))
                            | _ => raise Fail ("bench: bad count line " ^ l))
                 (List.filter (fn s => s <> "")
                    (String.tokens (fn c => c = #"\n")

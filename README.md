@@ -226,10 +226,12 @@ one in two runs of an unchanged B has one by chance.
 Run through the normal entry point at the defaults (4 builds of A, 3 of
 B, 5 screening and 20 confirmation rounds), one at a time, A being HOL
 develop at fbf76579b5, on a shared, loaded 64-core machine, with the
-checker at 3dc24d1.  Later commits change only error paths and docs:
-replaying every run's saved process output through the later code
-gives identical tests and verdicts, and the benchmark prints identical
-case order, inputs and outcomes.
+checker at 3dc24d1.  A later commit rewrote how goals are built from
+statements (inner binders renamed apart) and tightened the seed check;
+on this suite every case's input, outcome and seeded order is
+unchanged, and replaying every run's saved process output through the
+later analysis gives identical tests and verdicts.  The other later
+changes are to error paths and docs.
 
 | B | exit | suite B/A (95% at most) | regressed | unresolved | single case detectable after confirmation (median) |
 |---|---|---|---|---|---|
@@ -249,9 +251,9 @@ a candidate (screening 1.073, p 0.0036) and again not confirmed:
 unresolved (0.05/180); its detectable slowdown there was +5.7% and its
 95% upper bound +5.2%.  The run exited 2 on the suite alone (B/A 1.027,
 p 0.017 against 0.02), which the plant cannot cause: it adds 25 µs to
-a suite of about 1.7 s per round.  That is a false alarm of the suite
+a suite figure of about 1.7 s (the sum of every case's per-call time).  That is a false alarm of the suite
 test, whose nominal rate is 2%; the builds' mean suite times overlap
-(A 1.66–1.78 s, B 1.70–1.77 s), so a few builds landing slow on one
+(A 1.66–1.78 s, B 1.70–1.77 s, per-call times summed), so a few builds landing slow on one
 side is enough.  So even with more builds and rounds, one run does not
 confirm a slowdown of about 4% in a single cheap call.
 

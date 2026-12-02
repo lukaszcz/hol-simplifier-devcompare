@@ -1,7 +1,9 @@
 """Tests for devcompare: python3 -m unittest"""
 
 import math
+import os
 import random
+import subprocess
 import tempfile
 import threading
 import time
@@ -152,6 +154,12 @@ class SimplifierTiming(unittest.TestCase):
     def test_problems_make_timing_inconclusive(self):
         self.assertEqual(timing_outcome({"problems": ["A1 round 1: x"]}),
                          (False, True))
+
+    def test_suite_regression_stands_when_confirmation_fails(self):
+        t = {"problems": ["confirmation: B1 round 2: x"],
+             "verdicts": {"suite": {"*": "regressed"}, "workloads": {},
+                          "cases": {}}}
+        self.assertEqual(timing_outcome(t), (True, True))
 
 
 BENCH_OUT = """BEGIN conv/std_ss/list.A
@@ -364,6 +372,41 @@ class RoundScheduling(unittest.TestCase):
             self.assertGreaterEqual(
                 starts[f"A1-{i + 1}"],
                 max(ends[f"{l}-{i}"] for l in ("A1", "A2", "B1")))
+
+
+
+class BuildPool(unittest.TestCase):
+    def test_only_clean_clones_at_the_marked_commit_are_reused(self):
+        with tempfile.TemporaryDirectory() as d:
+            work, seq = Path(d), Path(d) / "seq"
+            seq.write_text("src/bool\n")
+            g = lambda c, *a: subprocess.run(
+                ["git", "-C", str(c), "-c", "user.name=t", "-c",
+                 "user.email=t@t", *a], check=True, capture_output=True,
+                text=True, env={"GIT_COMMITTER_DATE": "2000-01-01T00:00Z",
+                                "PATH": os.environ["PATH"]}).stdout.strip()
+
+            def commit(c, text):
+                (c / "f").write_text(text)
+                g(c, "add", "f")
+                g(c, "commit", "-qm", text, "--date=2000-01-01T00:00Z")
+
+            for name in ("ok", "moved", "edited"):
+                (work / name).mkdir()
+                g(work / name, "init", "-q")
+                commit(work / name, "1")
+            sha = g(work / "ok", "rev-parse", "HEAD")
+            for name in ("ok", "moved", "edited"):
+                (work / name / devcompare.MARKER).write_text(
+                    devcompare.build_marker(sha, seq))
+            commit(work / "moved", "2")
+            (work / "edited" / "f").write_text("2")
+            plan = devcompare.plan_builds(
+                Namespace(work=work, base_builds=2, head_builds=0),
+                {"A": sha, "B": sha}, seq)
+        self.assertEqual([(l, p.name, r) for l, _, p, r in plan],
+                         [("A1", "ok", True),
+                          ("A2", f"{sha[:12]}-1", False)])
 
 
 if __name__ == "__main__":

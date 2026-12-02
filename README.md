@@ -123,8 +123,8 @@ The timing:
   builds (estimated over all cases, or all workloads, together), and the
   process noise of that unit divided by the rounds.  The one-sided test
   uses a t distribution with Welch–Satterthwaite degrees of freedom.
-- `--alpha` (0.05) bounds the chance that some unchanged case, workload
-  or the suite is reported slower: 0.4 α goes to the suite, 0.3 α to the
+- `--alpha` (0.05) is the nominal chance that some unchanged case,
+  workload or the suite is reported slower: 0.4 α goes to the suite, 0.3 α to the
   workloads and 0.3 α to the cases, each split evenly over its tests
   (Bonferroni).  On synthetic runs with the measured noise structure the
   overall false-alarm rate was about 1–2%; the degrees-of-freedom
@@ -148,7 +148,8 @@ The timing:
 Not slower is not the same as equal.  For the suite and every case and
 workload the report gives the 95% upper bound on its slowdown (B is at
 most that much slower, given this noise) and the slowdown this run would
-detect 9 times in 10 at its corrected level.  An unflagged unit with a
+detect about 9 times in 10 at its corrected level (an approximation that
+takes the estimated noise as known and ignores the screening step).  An unflagged unit with a
 large detectable slowdown was measured too noisily to say much about it;
 more builds (`--base-builds`, `--head-builds`) shrink the build part of
 the noise, more rounds only the process part.
@@ -179,9 +180,10 @@ one in two runs of an unchanged B has one by chance.
 ## Cost
 
 The suite has about 1,200 cases.  One benchmark process takes about 95 CPU
-seconds, most of it loading and the warm-up calls; the timed calls sum to
-about 1.4 s per process on develop, half of it in the 36 `heavy/gs` and
-`heavy/gvs` calls.  A run builds six HOLs (about 4000 CPU-s each for
+seconds: loading, the untimed calls, and the timed batches, each at least
+`--target-ms`, so at least 30 s in all.  One call of every case sums to
+about 1.4 s on develop, half of it in the 36 `heavy/gs` and `heavy/gvs`
+calls.  A run builds six HOLs (about 4000 CPU-s each for
 src/, skipped for clones reused with `--keep`), then runs one calibration
 process, 30 screening processes and, if anything is a candidate, 60
 confirmation processes restricted to the candidates.

@@ -41,7 +41,7 @@ summed) and the whole suite are slower only when B's mean log CPU over its
 builds exceeds A's by more than the measured noise allows: separate builds
 of the same source differ by a shift shared by all cases, so the test is
 against the variance of build means (shift, per-unit build variation and
-process noise), with --alpha bounding the chance that an unchanged B is
+process noise), with --alpha the nominal chance that an unchanged B is
 reported slower, corrected for the number of tests.  Candidates are rerun
 in --confirm-rounds fresh rounds, and only those still significant there
 count.  See README.md.
@@ -156,12 +156,16 @@ def plan_builds(args, sha: dict[str, str], seqfile: Path
                 ) -> list[tuple[str, str, Path, bool]]:
     """(label, sha, clone, reused) for A1..A<base-builds> and
     B1..B<head-builds>.  A clone in --work whose marker says it finished
-    building this sha with this sequence is reused, each by one label only;
-    the rest are new clones."""
+    building this sha with this sequence, still checked out at it with no
+    tracked file changed, is reused, each by one label only; the rest are
+    new clones."""
     pool = {}
     for d in sorted(args.work.iterdir()):
         m = d / MARKER
-        if m.is_file():
+        if m.is_file() and m.read_text().startswith(git(d, "rev-parse",
+                                                        "HEAD") + "\n") \
+                and not git(d, "status", "--porcelain",
+                            "--untracked-files=no"):
             pool.setdefault(m.read_text(), []).append(d)
     taken = {d.name for d in args.work.iterdir()}
     plan = []
@@ -736,9 +740,9 @@ def verdicts(screen: dict, confirm: dict | None, alpha: float) -> dict:
 
 
 def sensitivity(t: dict, alpha_one: float) -> dict:
-    """95% upper bound on the slowdown, and the slowdown a test at
-    alpha_one detects 9 times in 10, both as fractions, from one test's SE
-    and df."""
+    """95% upper bound on the slowdown, and approximately the slowdown a
+    test at alpha_one detects 9 times in 10 (taking the estimated SE as
+    known), both as fractions."""
     if not t["se"]:
         return {"upper": t["ratio"] - 1, "detectable": 0.0}
     return {"upper": math.exp(math.log(t["ratio"]) +
@@ -889,10 +893,8 @@ def measure_simplifier(builds: dict[str, Path], report: Path, args) -> dict:
 
 def timing_outcome(t: dict) -> tuple[bool, bool]:
     """(regressed, inconclusive) from measure_simplifier's result."""
-    if t["problems"]:
-        return False, True
-    return (any(x == "regressed" for d in t["verdicts"].values()
-                for x in d.values()), False)
+    return (any(x == "regressed" for d in t.get("verdicts", {}).values()
+                for x in d.values()), bool(t["problems"]))
 
 
 # ---------------------------------------------------------------------------
@@ -920,7 +922,8 @@ def main():
     ap.add_argument("--confirm-rounds", type=int, default=10,
                     help="fresh rounds that rerun the candidates")
     ap.add_argument("--alpha", type=float, default=0.05,
-                    help="chance that an unchanged B is reported slower")
+                    help="nominal chance that an unchanged B is reported "
+                    "slower")
     ap.add_argument("--target-ms", type=float, default=25,
                     help="CPU milliseconds per timed batch of calls")
     ap.add_argument("--bench-timeout", type=float, default=3600,
@@ -1130,8 +1133,9 @@ def timing_section(t: dict, s: dict) -> list[str]:
          f"process per build; candidates (p < {CANDIDATE_P}) rerun in "
          f"{st['confirm_rounds']} fresh rounds.  A slowdown counts only if "
          f"it stands out from the measured build-to-build and process "
-         f"noise; the chance that an unchanged B is reported slower is at "
-         f"most about {st['alpha']:g} per run.", ""]
+         f"noise; the nominal chance that an unchanged B is reported slower "
+         f"is {st['alpha']:g} per run (approximate: the noise is "
+         f"estimated).", ""]
     if t["problems"]:
         L += ["**Timing incomplete** (exit bit 4):", ""]
         L += [f"- {p}" for p in t["problems"]]
@@ -1165,7 +1169,7 @@ def timing_section(t: dict, s: dict) -> list[str]:
           f"- whole suite: B/A {su['ratio']:.4f} (p = {su['p']:.3g}): "
           f"**{v['suite'].get('*', 'not slower beyond noise')}**; at 95% "
           f"confidence slower by at most {pct(ss['upper'])}; this run "
-          f"detects a suite-wide slowdown of {pct(ss['detectable'])} 9 "
+          f"detects a suite-wide slowdown of about {pct(ss['detectable'])} 9 "
           f"times in 10"]
     for level in ("workloads", "cases"):
         reg = sorted(u for u, x in v[level].items() if x == "regressed")
@@ -1182,7 +1186,7 @@ def timing_section(t: dict, s: dict) -> list[str]:
                      f"{a[level]:.2g})")
     det = sorted(sensitivity(cf_.get("cases", {}).get(c, r), a["cases"])
                  ["detectable"] for c, r in sc["cases"].items())
-    L += ["", f"A single case's slowdown this run detects 9 times in 10 "
+    L += ["", f"A single case's slowdown this run detects about 9 times in 10 "
           f"(after confirmation): median over cases {pct(det[len(det) // 2])},"
           f" quartiles {pct(det[len(det) // 4])} to "
           f"{pct(det[3 * len(det) // 4])}.", ""]
@@ -1191,7 +1195,7 @@ def timing_section(t: dict, s: dict) -> list[str]:
         counts.setdefault(workload(c), Counter())[t["kinds"][c]] += 1
     L += ["Workloads (CPU of one call of each of the workload's cases, "
           "summed; geometric mean over builds; slowdown bounds at 95% "
-          "confidence, detectable = found 9 times in 10):", "",
+          "confidence, detectable = found about 9 times in 10):", "",
           "| workload | cases | outcomes | A ms | B ms | B/A | p screen | "
           "p confirm | at most | detectable |", "|---|---|---|---|---|---|"
           "---|---|---|---|"]

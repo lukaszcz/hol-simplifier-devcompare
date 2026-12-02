@@ -47,8 +47,8 @@ in --confirm-rounds fresh rounds, and only those still significant there
 count.  See README.md.
 
 Exit status, bits: 1 behaviour difference; 2 simplifier regression;
-4 timing incomplete (a benchmark process failed, a case or sample is
-missing), or harness failure.  The report (REPORT.md, summary.json and raw
+4 timing incomplete (a build or benchmark process failed, a case or
+sample is missing), or harness failure.  The report (REPORT.md, summary.json and raw
 evidence) goes to --report.
 """
 
@@ -990,9 +990,11 @@ def main():
                    "head_builds": args.head_builds, "rounds": args.rounds,
                    "confirm_rounds": args.confirm_rounds,
                    "alpha": args.alpha, "target_ms": args.target_ms}}
+    new: list[Path] = []
     try:
         plan = plan_builds(args, sha, seqfile)
-        log(f"building {sum(not r for *_, r in plan)} of {len(plan)} clones")
+        new = [d for _, _, d, reused in plan if not reused]
+        log(f"building {len(new)} of {len(plan)} clones")
         with cf.ThreadPoolExecutor(2) as ex:
             built = {l: ex.submit(build_side, args, l, s, d, seqfile, logs)
                      for l, s, d, reused in plan if not reused}
@@ -1003,18 +1005,21 @@ def main():
             log(f"  {b['side']} {b['dir']}: " + ("reused" if b["reused"] else
                 f"exit {b['exit']}, {b['wall']:.0f}s wall"))
         clones = {b["side"]: Path(b["dir"]) for b in builds}
-        new = [clones[b["side"]] for b in builds if not b["reused"]]
         behaviour = compare_behaviour({"A": clones["A1"], "B": clones["B1"]},
                                       report, logs, args)
-        timing = measure_simplifier(clones, report, args)
+        failed = [b["side"] for b in builds if b["exit"] != 0]
+        timing = (measure_simplifier(clones, report, args) if not failed
+                  else {"problems": [f"not timed: build {', '.join(failed)} "
+                                     f"failed"], "parity": None})
     except HarnessError as e:
         log(f"HARNESS FAILURE: {e}")
         summary["harness_error"] = str(e)
         (report / "summary.json").write_text(json.dumps(summary, indent=1))
         return 4
-    if not args.keep:
-        for c in new:
-            shutil.rmtree(c)
+    finally:
+        if not args.keep:
+            for c in new:
+                shutil.rmtree(c, ignore_errors=True)
 
     summary["builds"] = builds
     summary["behaviour"] = behaviour
@@ -1197,8 +1202,8 @@ def timing_section(t: dict, s: dict) -> list[str]:
           f"- whole suite: B/A {su['ratio']:.4f} (p = {su['p']:.3g}): "
           f"**{v['suite'].get('*', 'not slower beyond noise')}**; at 95% "
           f"confidence slower by at most {pct(ss['upper'])}; this run "
-          f"detects a suite-wide slowdown of about {pct(ss['detectable'])} 9 "
-          f"times in 10"]
+          f"detects a suite-wide slowdown of about {pct(ss['detectable'])} "
+          f"roughly 9 times in 10 (approximate)"]
     for level in ("workloads", "cases"):
         reg = sorted(u for u, x in v[level].items() if x == "regressed")
         unres = sorted(u for u, x in v[level].items() if x == "unresolved")

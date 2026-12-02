@@ -164,7 +164,8 @@ the noise, more rounds only the process part.
 
 Exit status bits: 1 behaviour difference (theories, corpus, build
 failures, or benchmark inputs or outcomes differing A vs B); 2 simplifier
-regression; 4 timing incomplete or harness failure.  0 is clean.
+regression; 4 timing incomplete (a failed build leaves the timing out) or
+harness failure.  0 is clean.
 Unresolved candidates are listed in the report but don't set a bit: about
 one in two runs of an unchanged B has one by chance.
 

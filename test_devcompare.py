@@ -339,10 +339,12 @@ class BenchRuns(unittest.TestCase):
         for line in ("OUT asm/gvs/list.B GOALS 0  THM |- p",
                      "AFTER asm/gvs/list.B GOALS 0  THM |- p",
                      "IN asm/gvs/list.B g1"):
-            r = run(BENCH_OUT.replace(line, line.split(" ")[0] +
-                                      " asm/gvs/list.B"))
-            self.assertFalse(r.complete, line)
-            self.assertTrue(any("malformed line" in e for e in r.errors), line)
+            for payload in ("", "   "):
+                r = run(BENCH_OUT.replace(line, line.split(" ")[0] +
+                                          " asm/gvs/list.B" + payload))
+                self.assertFalse(r.complete, line)
+                self.assertTrue(any("malformed line" in e for e in r.errors),
+                                line)
 
     def test_unusable_or_repeated_time_record_is_malformed(self):
         for bad in ("TIME asm/gvs/list.B " + "9" * 400 + " 0.5",
@@ -570,6 +572,12 @@ class BenchRuns(unittest.TestCase):
             self.assertIn("cannot run", (Path(d) / "log").read_text())
         self.assertEqual(rc, -1)
 
+    def test_failed_screening_leaves_no_earlier_case_rows(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "timing-cases.csv").write_text("old rows\n")
+            devcompare.write_timing_data(Path(d), {"problems": ["x"]})
+            self.assertFalse((Path(d) / "timing-cases.csv").exists())
+
     def test_failed_calibration_is_inconclusive(self):
         t = measure([], calibration=run(exit=1))
         self.assertEqual(t["problems"], ["calibration: A1 round 0: "
@@ -589,6 +597,28 @@ def measure(runs, calibration=None, confirmation=()):
                               lambda *a: runs if a[3] is None
                               else list(confirmation)):
         return devcompare.measure_simplifier({"A1": None}, Path(d), args)
+
+
+class BenchOrder(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("DEVCMP_TEST_HOL"),
+                         "set DEVCMP_TEST_HOL to a built HOL clone")
+    def test_seeded_processes_run_the_same_cases_in_different_orders(self):
+        ids = ["asm/ASM_SIMP_TAC/arithmetic.DIV_SUB",
+               "asm/ASM_SIMP_TAC/arithmetic.MOD_ADD_INV",
+               "asm/ASM_SIMP_TAC/bool.ABS_REP_THM",
+               "asm/ASM_SIMP_TAC/bool.EQ_TRANS",
+               "asm/ASM_SIMP_TAC/arithmetic.transitive_monotone",
+               "asm/ASM_SIMP_TAC/arithmetic.INV_PRE_LESS_EQ"]
+        args = Namespace(target_ms=1, bench_timeout=600)
+        with tempfile.TemporaryDirectory() as d:
+            only = Path(d) / "only.txt"
+            only.write_text("".join(c + "\n" for c in ids))
+            orders = [list(devcompare.run_bench(
+                Path(os.environ["DEVCMP_TEST_HOL"]).resolve(),
+                Path(d) / f"{seed}.out", only, None, args, seed).seconds)
+                for seed in (None, 0, 1)]
+        self.assertEqual([sorted(o) for o in orders], [sorted(ids)] * 3)
+        self.assertEqual(len({tuple(o) for o in orders}), 3, orders)
 
 
 class RoundScheduling(unittest.TestCase):

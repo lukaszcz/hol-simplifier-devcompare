@@ -386,17 +386,17 @@ def parse_bench(text: str, exit: int) -> BenchRun:
                 r.last_begun = rest
             elif tag == "IN":
                 cid, sep, val = rest.partition(" ")
-                if not (cid and sep and val) or cid in r.inputs:
+                if not (cid and sep and val.strip()) or cid in r.inputs:
                     raise ValueError(line)
                 r.inputs[cid] = normalise(val)
             elif tag == "OUT":
                 cid, sep, val = rest.partition(" ")
-                if not (cid and sep and val) or cid in r.outcomes:
+                if not (cid and sep and val.strip()) or cid in r.outcomes:
                     raise ValueError(line)
                 r.outcomes[cid] = normalise(val)
             elif tag == "AFTER":
                 cid, sep, val = rest.partition(" ")
-                if not (cid and sep and val) or cid in r.after:
+                if not (cid and sep and val.strip()) or cid in r.after:
                     raise ValueError(line)
                 r.after[cid] = normalise(val)
             elif tag == "TIME":
@@ -1102,7 +1102,8 @@ def main():
                     help="nominal chance that an unchanged B is reported "
                     "slower")
     ap.add_argument("--target-ms", type=float, default=25,
-                    help="CPU milliseconds per timed batch of calls")
+                    help="CPU milliseconds per timed batch of calls in "
+                    "calibration, which sets every case's call count")
     ap.add_argument("--bench-timeout", type=float, default=3600,
                     help="seconds a benchmark process may run")
     ap.add_argument("--keep", action="store_true",

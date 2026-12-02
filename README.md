@@ -1,7 +1,7 @@
 # devcompare: branch vs develop, behaviour and simplifier speed
 
-Out-of-tree validation aid (never committed) for changes to HOL4's
-simplifier.  It answers two questions about a branch B against its develop
+Out-of-tree validation aid for changes to HOL4's simplifier, kept outside
+the HOL repository.  It answers two questions about a branch B against its develop
 base A: does anything behave differently, and is any simplifier call
 slower?  Usage, from a worktree:
 
@@ -14,8 +14,8 @@ slower?  Usage, from a worktree:
   (default `HEAD`).  A is built `--base-builds` (4) times and B
   `--head-builds` (3) times, each in its own `git clone --shared` in
   `--work` (default `.agent-files/devcompare-work`), configured and built
-  with the full src/ sequence (`--seq` to change), two builds at a time
-  with `-j --jobs` each.  The builds only provide the HOLs; their time is
+  with the full src/ sequence (`--seq` to change), two builds at a time,
+  each with `-j N`, N = `--jobs` (default half the cores).  The builds only provide the HOLs; their time is
   not compared.  Separate builds are needed because two builds of the
   same source run at measurably different speeds (below).
 - A clone built with `--keep` carries a marker with its commit and the hash of its
@@ -76,7 +76,10 @@ kinds of input:
 A case's input, compared A against B, includes the theorems its call is
 given (the rewrite list, or the lemmas a replayed proof names), so a
 changed lemma takes the case out of the timing instead of timing two
-different calls.
+different calls.  The simpsets themselves are not part of the input: a
+branch that changes what `bool_ss`, `srw_ss()` or another simpset holds
+is timed with its own simpsets, which is part of what it changes, and a
+different result shows up as a different outcome.
 
 What one timing covers, in CPU seconds (user + system, garbage collection
 included) of a HOL process run with `--gcthreads 1`:
@@ -115,9 +118,12 @@ The timing:
 - `--rounds` (5) screening rounds.  Each round starts one benchmark
   process per build (seven with the defaults), all at once, in a rotated
   order, so every build sees the same load.  Each process runs the cases
-  in its own seeded random order: a case's time depends on what ran
-  before it in the process (heap state, where collections fall), and a
-  fixed order would turn that into a difference repeated in every round.
+  in its own seeded random order.  On the same builds, a case's B/A
+  moved from 1.08 to 0.94 when only the calibrated call counts changed,
+  which suggests (unverified) that a case's time depends on what ran
+  before it in the process, such as heap state or where collections
+  fall.  A fixed order would repeat any such effect in every round; a
+  per-process order makes it vary like process noise.
 - Every comparison is on log CPU: of a case, of a workload (one call of
   each of its cases, summed, so expensive calls weigh more than
   microsecond ones), and of the whole suite.  Its change is B's mean over
@@ -185,16 +191,16 @@ more builds (`--base-builds`, `--head-builds`) shrink the build part of
 the noise, more rounds only the process part.  The report gives the
 detectable single-case slowdown both at screening's precision and at
 confirmation's, over the rerun cases.  The latter is the confirmation
-test's power for a case screening already selected; the chance that the
-whole checker catches a slowdown of one case is lower, since screening
-may not select it.
+test's power taken on its own, ignoring that screening picked the case
+on the same builds; the chance that the whole checker catches a slowdown
+of one case is lower, since screening may not select it.
 
 ## Exit status and report
 
 Exit status bits: 1 behaviour difference (theories, corpus, build
 failures, or benchmark inputs or outcomes differing A vs B); 2 simplifier
-regression; 4 timing incomplete (a failed build leaves the timing out) or
-harness failure.  0 is clean.
+regression; 4 timing incomplete or inconclusive (a failed build leaves
+the timing out) or harness failure.  0 is clean.
 Unresolved candidates are listed in the report but don't set a bit: about
 one in two runs of an unchanged B has one by chance.
 
@@ -256,4 +262,6 @@ One call of every case sums to about 1.4 s on develop, half of it in the 36 `hea
 calls.  A run builds seven HOLs (about 4000 CPU-s each for
 src/, skipped for reused clones), then runs one calibration process, 35
 screening processes and, if anything is a candidate, 140 confirmation
-processes restricted to the candidates and anchors (a few seconds each).
+processes restricted to the candidates and anchors (each still loads
+everything first: a round of seven took about 12 s of wall time in the
+runs below).

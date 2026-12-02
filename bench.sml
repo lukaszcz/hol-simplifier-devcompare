@@ -123,16 +123,24 @@ val theories : (string * string * simpset * thm list * string list) list = [
     thm "real" "REAL_LE_REFL"],
    ["ABS_0", "POW_NZ", "REAL_EQ_RMUL_IMP", "REAL_LE_MUL", "REAL_MAX_LE", "REAL_POW_MONO", "SUM_ABS", "sum_ind"])]
 
-(* !x. A1 /\ A2 ==> !y. B ==> C  becomes  ([A1, A2, B], C) *)
+(* !x. A1 /\ A2 ==> !y. B ==> C  becomes  ([A1, A2, B], C), inner
+   binders renamed apart from the variables already freed. *)
 fun strip_goal t =
-  let val body = snd (strip_forall t)
-  in
-    if is_imp_only body then
-      let val (a, c) = dest_imp body
-          val (asl, w) = strip_goal c
-      in (strip_conj a @ asl, w) end
-    else ([], body)
-  end
+  let
+    fun go avoid t =
+      let
+        val (vs, body) = strip_forall t
+        val vs' = rev (foldl (fn (v, acc) => variant (acc @ avoid) v :: acc)
+                             [] vs)
+        val body = subst (ListPair.map (op |->) (vs, vs')) body
+      in
+        if is_imp_only body then
+          let val (a, c) = dest_imp body
+              val (asl, w) = go (vs' @ avoid) c
+          in (strip_conj a @ asl, w) end
+        else ([], body)
+      end
+  in go (free_vars t) t end
 
 (* The step goals of Induct (those with an inductive hypothesis). *)
 fun step_goals t =
@@ -423,7 +431,8 @@ val selected =
       let
         val a = Array.fromList selected
         val st =
-          ref (case Option.mapPartial (Option.filter (fn n => n >= 0))
+          ref (case Option.mapPartial
+                      (Option.filter (fn n => n >= 0 andalso Int.toString n = s))
                       (Int.fromString s) of
                    SOME n => Word.fromInt n
                  | NONE => raise Fail ("bench: bad DEVCMP_BENCH_SEED " ^ s))

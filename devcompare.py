@@ -160,7 +160,7 @@ def plan_builds(args, sha: dict[str, str], seqfile: Path
     tracked file changed, is reused, each by one label only; the rest are
     new clones."""
     pool = {}
-    for d in sorted(args.work.iterdir()):
+    for d in sorted({d.resolve() for d in args.work.iterdir()}):
         m = d / MARKER
         if m.is_file() and m.read_text().startswith(git(d, "rev-parse",
                                                         "HEAD") + "\n") \
@@ -724,7 +724,7 @@ def levels_alpha(alpha: float, screen: dict) -> dict[str, float]:
 def verdicts(screen: dict, confirm: dict | None, alpha: float) -> dict:
     """{"suite"|"workloads"|"cases": {unit: verdict}}: "regressed" when the
     suite's screening test, or a case's or workload's confirmation test,
-    is significant at its corrected level; "unresolved" for a candidate
+    is significant at its corrected level; "unresolved" for a rerun unit
     slower at nominal p < 0.05 in confirmation but not at that level."""
     a = levels_alpha(alpha, screen)
     out = {"suite": {}, "workloads": {}, "cases": {}}
@@ -734,7 +734,7 @@ def verdicts(screen: dict, confirm: dict | None, alpha: float) -> dict:
         for u, t in (confirm or {}).get(level, {}).items():
             if t["p"] < a[level]:
                 out[level][u] = "regressed"
-            elif t["p"] < 0.05 and screen[level][u]["p"] < CANDIDATE_P:
+            elif t["p"] < 0.05:
                 out[level][u] = "unresolved"
     return out
 
@@ -775,6 +775,9 @@ def run_bench(clone: Path, outfile: Path, only: Path | None,
                 timeout=args.bench_timeout)
             rc = p.returncode
         except subprocess.TimeoutExpired:
+            rc = -1
+        except OSError as e:
+            out.write(f"\n*** devcompare: cannot run bin/hol: {e}\n")
             rc = -1
     return parse_bench(outfile.read_text(errors="replace"), rc)
 
@@ -1104,6 +1107,7 @@ def write_timing_data(report: Path, t: dict) -> None:
                                "kinds")},
         indent=0, default=dataclasses.asdict))
     if "screen" not in t:
+        (report / "timing-cases.csv").unlink(missing_ok=True)
         return
     a = levels_alpha(t["alpha"], t["screen"])["cases"]
     lines = ["id,workload,kind,geomean_A_us,geomean_B_us,ratio,p_screen,"
@@ -1186,16 +1190,21 @@ def timing_section(t: dict, s: dict) -> list[str]:
                      f"{a[level]:.2g})")
     det = sorted(sensitivity(cf_.get("cases", {}).get(c, r), a["cases"])
                  ["detectable"] for c, r in sc["cases"].items())
-    L += ["", f"A single case's slowdown this run detects about 9 times in 10 "
-          f"(after confirmation): median over cases {pct(det[len(det) // 2])},"
-          f" quartiles {pct(det[len(det) // 4])} to "
-          f"{pct(det[3 * len(det) // 4])}.", ""]
+    L += ["", f"Approximate single-case slowdown one test at the corrected "
+          f"case level detects 9 times in 10, from the case's confirmation "
+          f"noise if it was rerun and its screening noise otherwise, "
+          f"ignoring the screening step a slowdown must first pass: median "
+          f"over cases {pct(det[len(det) // 2])}, quartiles "
+          f"{pct(det[len(det) // 4])} to {pct(det[3 * len(det) // 4])}.",
+          ""]
     counts: dict[str, Counter] = {}
     for c in sc["cases"]:
         counts.setdefault(workload(c), Counter())[t["kinds"][c]] += 1
     L += ["Workloads (CPU of one call of each of the workload's cases, "
           "summed; geometric mean over builds; slowdown bounds at 95% "
-          "confidence, detectable = found about 9 times in 10):", "",
+          "confidence; detectable = approximate slowdown one test at the "
+          "corrected level finds 9 times in 10, from confirmation noise if "
+          "rerun, else screening noise, ignoring the screening step):", "",
           "| workload | cases | outcomes | A ms | B ms | B/A | p screen | "
           "p confirm | at most | detectable |", "|---|---|---|---|---|---|"
           "---|---|---|---|"]

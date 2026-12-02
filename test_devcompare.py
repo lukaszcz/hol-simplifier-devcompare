@@ -151,15 +151,19 @@ class SimplifierTiming(unittest.TestCase):
         v, outcome = check(build_costs(3, faster, 0.95))
         self.assertEqual(outcome, (False, False), v)
 
+    def test_case_rerun_for_its_workload_can_be_unresolved(self):
+        t = {"A": 1, "B": 1.03, "ratio": 1.03, "se": 0.01, "df": 9}
+        screen = {"suite": dict(t, p=0.5),
+                  "workloads": {"w": dict(t, p=0.001)},
+                  "cases": {f"w/{i}": dict(t, p=0.5) for i in range(100)}}
+        screen["cases"]["w/0"]["p"] = 0.02
+        v = verdicts(screen, {"workloads": {},
+                              "cases": {"w/0": dict(t, p=0.03)}}, 0.05)
+        self.assertEqual(v["cases"], {"w/0": "unresolved"})
+
     def test_problems_make_timing_inconclusive(self):
         self.assertEqual(timing_outcome({"problems": ["A1 round 1: x"]}),
                          (False, True))
-
-    def test_suite_regression_stands_when_confirmation_fails(self):
-        t = {"problems": ["confirmation: B1 round 2: x"],
-             "verdicts": {"suite": {"*": "regressed"}, "workloads": {},
-                          "cases": {}}}
-        self.assertEqual(timing_outcome(t), (True, True))
 
 
 BENCH_OUT = """BEGIN conv/std_ss/list.A
@@ -327,6 +331,31 @@ class BenchRuns(unittest.TestCase):
                       "number of calls, e.g. conv/std_ss/list.A",
                       t["problems"])
 
+    def test_suite_regression_stands_when_confirmation_fails(self):
+        rng = random.Random(1)
+
+        def timed(factor):
+            j = lambda: factor * math.exp(rng.gauss(0, 0.01))
+            return run(BENCH_OUT
+                       .replace("list.A 8 0.032", f"list.A 8 {0.032 * j()}")
+                       .replace("list.B 1 0.5", f"list.B 1 {0.5 * j()}"))
+
+        t = measure([(l, i, timed(1.5 if l[0] == "B" else 1.0))
+                     for i in range(1, 4) for l in LABELS],
+                    confirmation=[("B1", 1, run(exit=1))])
+        self.assertEqual(t["verdicts"]["suite"], {"*": "regressed"})
+        self.assertTrue(any(p.startswith("confirmation: B1 round 1")
+                            for p in t["problems"]), t["problems"])
+        self.assertEqual(timing_outcome(t), (True, True))
+
+    def test_hol_that_cannot_start_is_an_incomplete_run(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = devcompare.run_bench(Path(d), Path(d) / "A1-1.out", None,
+                                     None, Namespace(target_ms=25,
+                                                     bench_timeout=60))
+        self.assertFalse(r.complete)
+        self.assertEqual(r.exit, -1)
+
     def test_failed_calibration_is_inconclusive(self):
         t = measure([], calibration=run(exit=1))
         self.assertEqual(t["problems"], ["calibration: A1 round 0: "
@@ -335,14 +364,15 @@ class BenchRuns(unittest.TestCase):
         self.assertEqual(timing_outcome(t), (False, True))
 
 
-def measure(runs, calibration=None):
-    """measure_simplifier with these screening runs (and no confirmation)."""
+def measure(runs, calibration=None, confirmation=()):
+    """measure_simplifier with these screening and confirmation runs."""
     cal = calibration or run()
     args = Namespace(rounds=3, confirm_rounds=3, alpha=0.05)
     with tempfile.TemporaryDirectory() as d, \
             mock.patch.object(devcompare, "run_bench", lambda *a: cal), \
             mock.patch.object(devcompare, "bench_rounds",
-                              lambda *a: runs if a[3] is None else []):
+                              lambda *a: runs if a[3] is None
+                              else list(confirmation)):
         return devcompare.measure_simplifier({"A1": None}, Path(d), args)
 
 

@@ -133,10 +133,10 @@ The timing:
   Candidate cases, and every case of a candidate workload, are rerun alone
   in `--confirm-rounds` (10) fresh rounds on the same builds, and the test
   is repeated with the confirmation's change and process noise (the
-  build noise comes from screening).  A candidate significant there after
-  the correction is a **regression**; one with confirmation p below 0.05
-  but not significant after the correction is **unresolved**; the rest
-  are cleared.  A significant suite is a regression on its own.
+  build noise comes from screening).  A rerun case or workload
+  significant there after the correction is a **regression**; one with
+  confirmation p below 0.05 but not significant after the correction is
+  **unresolved**; the rest are cleared.  A significant suite is a regression on its own.
 - Every process must exit 0, print a well-formed input, outcome and time
   for every case, with the calibrated call count, and end with `DONE`;
   every timed call must take the untimed call's path (raise an exception

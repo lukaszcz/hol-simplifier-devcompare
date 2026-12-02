@@ -217,9 +217,11 @@ one in two runs of an unchanged B has one by chance.
   bound, detectable slowdown, the last two from the confirmation if the
   workload was rerun); the cases with the largest and smallest B/A;
 - `timing.json`: every sample (per build and round), the tests and
-  verdicts; `timing-cases.csv`: one line per case (geometric mean µs on
-  A and B, B/A and p on screening and on confirmation, upper bound,
-  detectable slowdown, verdict), for charts;
+  verdicts; `timing-cases.csv`: one line per timed case (geometric mean
+  µs on A and B, B/A and p on screening and on confirmation, upper bound,
+  detectable slowdown, verdict), for charts.  Cases left out of the
+  timing are not in it, and it is not written when the timing stopped
+  before screening;
 - `bench/`: each benchmark process's output and the calibrated counts;
 - `summary.json`, theory and corpus diffs, logs.
 

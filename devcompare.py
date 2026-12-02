@@ -483,10 +483,11 @@ def run_problems(runs: list[Run], expected: list[str],
 
 
 def parity(runs: list[Run]) -> dict:
-    """Compare inputs and outcomes over the runs that reached each case: a
-    case whose input or outcome varies between the A builds' runs is
-    nondeterministic; otherwise every B run must give A's input and
-    outcome."""
+    """Compare inputs and outcomes over the runs that reached each case,
+    inputs first: a case whose input varies between the A builds' runs is
+    nondeterministic; else a B input other than A's is input_differs;
+    else a case whose outcome varies between A's runs is nondeterministic;
+    else every B run must give A's outcome."""
     nondet, differing, inputs = [], [], []
     for c in sorted({c for _, _, r in runs for c in r.inputs}):
         ins = [r.inputs[c] for _, _, r in runs if c in r.inputs]

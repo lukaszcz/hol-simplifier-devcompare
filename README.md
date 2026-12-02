@@ -162,7 +162,9 @@ The timing:
   precisely.  Each candidate is tested on its confirmation change against
   that build-shift spread, screening's per-unit spread, the unit's own
   excess spread between builds in confirmation and its confirmation
-  process noise, at the same corrected level as above.
+  process noise (taken before removing each process's shift, so it
+  counts that shift a second time, a small conservative overlap), at
+  the same corrected level as above.
   Significant there is a **regression**; significant at 0.05 divided by
   the number of units rerun at its level, but not for all, is
   **unresolved**;

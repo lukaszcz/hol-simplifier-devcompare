@@ -978,6 +978,14 @@ def raw_samples(runs: list[Run]) -> dict[str, list[dict[str, float]]]:
     return out
 
 
+def unproved_replays(runs: list[Run]) -> list[str]:
+    """proof/ cases some A process left unproved: they no longer replay a
+    real proof on A, so they time something else."""
+    return sorted({c for l, _, r in runs if l.startswith("A")
+                   for c, o in r.outcomes.items()
+                   if workload(c) == "proof" and outcome_kind(o) != "proved"})
+
+
 def measure_simplifier(builds: dict[str, Path], report: Path, args) -> dict:
     """Calibrate call counts, screen every case in --rounds rounds, then
     rerun the candidates in --confirm-rounds fresh rounds."""
@@ -1004,12 +1012,7 @@ def measure_simplifier(builds: dict[str, Path], report: Path, args) -> dict:
                "kinds": {c: outcome_kind(o)
                          for c, o in reference.outcomes.items()},
                "samples": {"screen": raw_samples(runs)}}
-    # A proof/ case is meant to replay a real proof; one that no longer
-    # closes on A times something else and is reported.
-    result["unproved_replays"] = sorted(
-        {c for l, _, r in runs if l.startswith("A")
-         for c, o in r.outcomes.items()
-         if workload(c) == "proof" and outcome_kind(o) != "proved"})
+    result["unproved_replays"] = unproved_replays(runs + [("A1", 0, cal)])
     if problems:
         log(f"  timing incomplete: {problems[0]}")
         return result
@@ -1035,6 +1038,8 @@ def measure_simplifier(builds: dict[str, Path], report: Path, args) -> dict:
         cruns = bench_rounds(builds, args.confirm_rounds, bench / "confirm",
                              rerun, counts_file, args, args.rounds)
         result["samples"]["confirm"] = raw_samples(cruns)
+        result["unproved_replays"] = unproved_replays(
+            runs + [("A1", 0, cal)] + cruns)
         cproblems = run_problems(cruns, rerun, counts)
         if not cproblems:
             changed = path_changes(cruns, reference)
@@ -1140,7 +1145,7 @@ def main():
         if (report / d).exists():
             shutil.rmtree(report / d)
     for f in ("summary.json", "timing.json", "timing-cases.csv", "REPORT.md",
-              "corpus.diff"):
+              "corpus.diff", "corpus-A.out", "corpus-B.out"):
         (report / f).unlink(missing_ok=True)
     if args.seq:
         seqfile = args.seq.resolve()

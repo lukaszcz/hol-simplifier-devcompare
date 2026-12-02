@@ -443,11 +443,13 @@ class BenchRuns(unittest.TestCase):
                 f"OUT proof/list.C GOALS {goals} x THM |- c\n"
                 f"TIME proof/list.C 1 0.5\n"
                 f"AFTER proof/list.C GOALS {goals} x THM |- c\nDONE 3\n")
-        t = measure([(l, i, run(text(int(l == "A2" and i == 3))))
-                     for i in range(1, 4) for l in LABELS],
-                    calibration=run(text(0)))
-        self.assertEqual(t["unproved_replays"], ["proof/list.C"])
-        self.assertEqual(t["problems"], [])
+        for open_in in ("A2-3", "A1-0"):
+            with self.subTest(open_in=open_in):
+                t = measure([(l, i, run(text(int(open_in == f"{l}-{i}"))))
+                             for i in range(1, 4) for l in LABELS],
+                            calibration=run(text(int(open_in == "A1-0"))))
+                self.assertEqual(t["unproved_replays"], ["proof/list.C"])
+                self.assertEqual(t["problems"], [])
 
     def test_calls_other_than_the_calibrated_count_are_a_problem(self):
         other = run(BENCH_OUT.replace("list.A 8 0.032", "list.A 16 0.064"))
@@ -588,7 +590,8 @@ class BenchRuns(unittest.TestCase):
             (report / "bench" / "confirm").mkdir(parents=True)
             (report / "theory-diffs").mkdir()
             old = ("timing.json", "timing-cases.csv", "REPORT.md",
-                   "corpus.diff", "bench/confirm/A1-1.out",
+                   "corpus.diff", "corpus-A.out", "corpus-B.out",
+                   "bench/confirm/A1-1.out",
                    "theory-diffs/x.diff")
             for f in old:
                 (report / f).write_text("earlier run\n")

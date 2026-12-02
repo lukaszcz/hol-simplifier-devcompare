@@ -363,6 +363,10 @@ class BenchRun:
     errors: list[str] = field(default_factory=list)
 
 
+# Per-call CPU bounds (seconds) keeping logs and ratios in float range.
+MIN_CALL, MAX_CALL = 1e-12, 1e6
+
+
 def parse_bench(text: str, exit: int) -> BenchRun:
     """Read bench.sml's output.  The run is complete only if the process
     exited 0, printed DONE with the number of cases it timed, every timed
@@ -378,17 +382,17 @@ def parse_bench(text: str, exit: int) -> BenchRun:
                 r.last_begun = rest
             elif tag == "IN":
                 cid, sep, val = rest.partition(" ")
-                if not (cid and sep and val):
+                if not (cid and sep and val) or cid in r.inputs:
                     raise ValueError(line)
                 r.inputs[cid] = normalise(val)
             elif tag == "OUT":
                 cid, sep, val = rest.partition(" ")
-                if not (cid and sep and val):
+                if not (cid and sep and val) or cid in r.outcomes:
                     raise ValueError(line)
                 r.outcomes[cid] = normalise(val)
             elif tag == "AFTER":
                 cid, sep, val = rest.partition(" ")
-                if not (cid and sep and val):
+                if not (cid and sep and val) or cid in r.after:
                     raise ValueError(line)
                 r.after[cid] = normalise(val)
             elif tag == "TIME":
@@ -398,7 +402,7 @@ def parse_bench(text: str, exit: int) -> BenchRun:
                         and cid not in r.seconds):
                     raise ValueError(line)
                 r.seconds[cid] = cpu / n
-                if not r.seconds[cid] > 0:
+                if not MIN_CALL < r.seconds[cid] < MAX_CALL:
                     raise ValueError(line)
                 r.calls[cid] = n
             elif tag == "PATH":
@@ -666,13 +670,17 @@ class Noise:
     df_tau: dict[str, float]
 
 
+# Variance of log CPU below this is rounding, not measured noise.
+NO_NOISE = 1e-18
+
+
 def t_test(delta: float, parts: list[tuple[float, float]], k: float
            ) -> tuple[float, float, float]:
     """(se, df, p) of a one-sided test of delta > 0 whose variance is k
     times the sum of independent parts (variance, df), with
     Welch-Satterthwaite df."""
     var = sum(x for x, _ in parts)
-    if var == 0:
+    if var < NO_NOISE:
         return None, None, 1.0
     se = math.sqrt(k * var)
     df = var * var / sum(x * x / d for x, d in parts if x > 0)
@@ -696,10 +704,12 @@ def test_suite(ys: dict[str, list[float]]) -> dict:
     bm = {l: statistics.fmean(v) for l, v in ys.items()}
     ma, mb = side_means(bm)
     na = sum(l[0] == "A" for l in bm)
-    se = math.sqrt(pooled_var(bm) * (1 / na + 1 / (len(bm) - na)))
+    pv = pooled_var(bm)
+    se = math.sqrt(pv * (1 / na + 1 / (len(bm) - na))) if pv >= NO_NOISE \
+        else None
     df = len(bm) - 2
     return {"A": math.exp(ma), "B": math.exp(mb), "ratio": math.exp(mb - ma),
-            "se": se or None, "df": df,
+            "se": se, "df": df,
             "p": t_sf((mb - ma) / se, df) if se else 1.0}
 
 
@@ -1003,6 +1013,7 @@ def measure_simplifier(builds: dict[str, Path], report: Path, args) -> dict:
         else:
             confirm = confirm_timings(cruns, cands, wls, screen["noise"],
                                       anch, runs)
+        result["parity"] = parity(runs + [("A1", 0, cal)] + cruns)
     result["confirm"] = confirm
     result["verdicts"] = verdicts(screen, confirm, args.alpha)
     v = result["verdicts"]
@@ -1059,9 +1070,10 @@ def main():
         if getattr(args, name) < 2:
             ap.error(f"--{name.replace('_', '-')} needs at least 2, got "
                      f"{getattr(args, name)}")
-    if not 0 < args.target_ms < math.inf:
-        ap.error(f"--target-ms must be positive and finite, got "
-                 f"{args.target_ms}")
+    for name in ("target_ms", "bench_timeout"):
+        if not 0 < getattr(args, name) < math.inf:
+            ap.error(f"--{name.replace('_', '-')} must be positive and "
+                     f"finite, got {getattr(args, name)}")
     if not 0 < args.alpha < 1:
         ap.error(f"--alpha must be between 0 and 1, got {args.alpha}")
 

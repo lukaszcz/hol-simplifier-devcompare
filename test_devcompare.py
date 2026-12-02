@@ -141,6 +141,20 @@ class SimplifierTiming(unittest.TestCase):
             {"ratio": 1.1, "se": se, "df": df}, 0.01),
             {"upper": math.inf, "detectable": math.inf})
 
+    def test_identical_builds_per_side_measure_no_noise(self):
+        t = devcompare.test_suite({"A1": [math.log(0.001)] * 5,
+                                   "A2": [math.log(0.001)] * 5,
+                                   "A3": [math.log(0.001)] * 5,
+                                   "B1": [math.log(0.002)] * 5,
+                                   "B2": [math.log(0.002)] * 5})
+        self.assertEqual((t["se"], t["p"]), (None, 1.0))
+
+    def test_infinite_bench_timeout_is_rejected(self):
+        with mock.patch("sys.argv", ["devcompare", "--report", "r",
+                                     "--bench-timeout", "inf"]), \
+                mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+            devcompare.main()
+
     def test_tiny_alpha_gives_an_unbounded_detectable_slowdown(self):
         s = devcompare.sensitivity({"ratio": 1.0, "se": 0.05, "df": 1}, 1e-12)
         self.assertEqual(s["detectable"], math.inf)
@@ -291,10 +305,19 @@ class BenchRuns(unittest.TestCase):
     def test_unusable_or_repeated_time_record_is_malformed(self):
         for bad in ("TIME asm/gvs/list.B " + "9" * 400 + " 0.5",
                     "TIME asm/gvs/list.B 8 5e-324",
+                    "TIME asm/gvs/list.B 1 1e7",
                     "TIME asm/gvs/list.B 1 0.5\nTIME asm/gvs/list.B 1 0.5"):
             r = run(BENCH_OUT.replace("TIME asm/gvs/list.B 1 0.5", bad))
             self.assertFalse(r.complete, bad)
             self.assertTrue(any("malformed line" in e for e in r.errors), bad)
+
+    def test_repeated_record_is_malformed(self):
+        for line in ("OUT asm/gvs/list.B GOALS 0  THM |- p",
+                     "AFTER asm/gvs/list.B GOALS 0  THM |- p",
+                     "IN asm/gvs/list.B g1"):
+            r = run(BENCH_OUT.replace(line, line + "\n" + line))
+            self.assertFalse(r.complete, line)
+            self.assertTrue(any("malformed line" in e for e in r.errors), line)
 
     def test_duplicate_case_id_is_incomplete(self):
         r = run(BENCH_OUT.replace("asm/gvs/list.B", "conv/std_ss/list.A"))
@@ -390,6 +413,21 @@ class BenchRuns(unittest.TestCase):
         self.assertTrue(any(p.startswith("confirmation: B1 round 1")
                             for p in t["problems"]), t["problems"])
         self.assertEqual(timing_outcome(t), (True, True))
+
+    def test_outcome_difference_in_crashed_confirmation_is_behaviour(self):
+        rng = random.Random(1)
+
+        def timed(factor):
+            j = lambda: factor * math.exp(rng.gauss(0, 0.01))
+            return run(BENCH_OUT
+                       .replace("list.A 8 0.032", f"list.A 8 {0.032 * j()}")
+                       .replace("list.B 1 0.5", f"list.B 1 {0.5 * j()}"))
+
+        b = run(BENCH_OUT.replace("GOALS 0  THM |- p", "GOALS 1 x"), exit=1)
+        t = measure([(l, i, timed(1.5 if l[0] == "B" else 1.0))
+                     for i in range(1, 4) for l in LABELS],
+                    confirmation=[("B1", 1, b)])
+        self.assertEqual(t["parity"]["outcome_differs"], ["asm/gvs/list.B"])
 
     def test_hol_that_cannot_start_is_an_incomplete_run(self):
         with tempfile.TemporaryDirectory() as d:

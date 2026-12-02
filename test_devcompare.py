@@ -354,6 +354,8 @@ class BenchRuns(unittest.TestCase):
             r = run(BENCH_OUT.replace("TIME asm/gvs/list.B 1 0.5", bad))
             self.assertFalse(r.complete, bad)
             self.assertTrue(any("malformed line" in e for e in r.errors), bad)
+            if "\n" not in bad:
+                self.assertNotIn("asm/gvs/list.B", r.seconds, bad)
 
     def test_record_after_done_is_malformed(self):
         for extra in ("DONE 2", "BEGIN x/y"):

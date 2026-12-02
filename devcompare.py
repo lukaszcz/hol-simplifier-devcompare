@@ -267,6 +267,7 @@ def dump_theories(clone, entries, outdir, parallel, batch=40):
 
     def one(i, chunk):
         out = outdir / f"batch{i}.out"
+        out.unlink(missing_ok=True)
         script = outdir / f"batch{i}.sml"
         pairs = ",\n".join(f'("{d}", "{t}")' for _, d, t in chunk)
         script.write_text(
@@ -402,12 +403,11 @@ def parse_bench(text: str, exit: int) -> BenchRun:
             elif tag == "TIME":
                 cid, n, cpu = rest.split(" ")
                 n, cpu = int(n), float(cpu)
-                if not (n > 0 and math.isfinite(cpu) and cpu > 0
+                if not (n > 0 and math.isfinite(cpu)
+                        and MIN_CALL < cpu / n < MAX_CALL
                         and cid not in r.seconds):
                     raise ValueError(line)
                 r.seconds[cid] = cpu / n
-                if not MIN_CALL < r.seconds[cid] < MAX_CALL:
-                    raise ValueError(line)
                 r.calls[cid] = n
             elif tag == "PATH":
                 r.errors.append(f"timed calls of {rest} took another path "

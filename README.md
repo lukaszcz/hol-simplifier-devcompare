@@ -6,16 +6,22 @@ base A: does anything behave differently, and is any simplifier call
 slower?  Usage, from a worktree:
 
     .agent-files/devcompare/devcompare.py --report DIR [--base REV] \
-        [--head REV] [--jobs N] [--pairs 5] [--confirm-pairs 10] \
+        [--head REV] [--jobs N] [--base-builds 4] [--head-builds 2] \
+        [--rounds 5] [--confirm-rounds 10] [--alpha 0.05] \
         [--seq FILE] [--keep] </dev/null
 
 - A = `--base` (default `git merge-base HEAD origin/develop`), B = `--head`
-  (default `HEAD`).  Both are cloned fresh with `git clone --shared` into
+  (default `HEAD`).  A is built `--base-builds` (4) times and B
+  `--head-builds` (2) times, each in its own `git clone --shared` in
   `--work` (default `.agent-files/devcompare-work`), configured and built
-  concurrently with the full src/ sequence (`--seq` to change), `-j`
-  `--jobs` each.  The builds only provide the two HOLs; their time is not
-  compared.
-- Clones are deleted at the end unless `--keep`.
+  with the full src/ sequence (`--seq` to change), two builds at a time
+  with `-j --jobs` each.  The builds only provide the HOLs; their time is
+  not compared.  Separate builds are needed because two builds of the
+  same source run at measurably different speeds (below).
+- Clones are deleted at the end unless `--keep`.  A finished clone carries
+  a marker with its commit and the hash of its build sequence; a later run
+  with the same `--work` reuses every marked clone of the commit it needs
+  instead of building it again.
 
 ## Behaviour
 
@@ -80,84 +86,102 @@ included) of a HOL process run with `--gcthreads 1`:
 
 Loading, parsing the inputs, printing and comparing outcomes are outside
 it.  Each case is run once untimed (warm-up; its outcome is the one
-compared), then batches of n calls are timed with n doubling until a batch
-takes at least `--target-ms` (25 ms), and the last batch's time divided by
-n is the sample.  Failing calls (no change, unprovable goal) are timed
-like the others.
+compared), then n calls are timed together and the time divided by n is
+the sample.  n is fixed per case for the whole run: one calibration
+process on the first A build doubles n until a batch takes at least
+`--target-ms` (25 ms), and every timed process then uses those counts
+(`bench/counts.txt`), so A and B, screening and confirmation, time the
+same number of calls.  Failing calls (no change, unprovable goal) are
+timed like the others.
 
 ## How a regression is decided
 
-- `--pairs` (5) pairs of fresh A and B processes each run the whole suite;
-  the two processes of a pair start together, so they share the box's
-  load; `--jobs` / 2 pairs run at once.  Each pair gives one B/A ratio
-  per case.
-- A case is flagged when its median ratio is above 1.10
-  (`--case-threshold`) and every pair's ratio is above 1.  A workload
-  (the CPU of one call of each of its cases, summed, in each process) and
-  the whole suite (`*`) are flagged at 1.03 (`--workload-threshold`), so
-  a small slowdown spread over many calls is caught even when no single
-  call crosses 10%.  Summing by CPU weights a workload by its expensive
-  calls, so microsecond calls don't dominate it.
-- Flagged cases, and every case of a flagged workload, run again alone in
-  `--confirm-pairs` (10) fresh pairs.  A case or workload flagged again by
-  the same rule is a **regression**; one whose median is still above the
-  threshold but with some pair not slower is **noisy**; the rest are
-  **cleared**.
+The noise this has to see through, measured on develop against itself:
+
+- one process's time for one case varies by about 3–4% (standard
+  deviation of log B/A between two processes);
+- two builds of the same source differ by a shift shared by most cases,
+  up to about 1% over the suite and 2.6% on one workload, and by smaller
+  per-case differences.  Running more processes on the same two builds
+  can't average these away, so they are measured across builds.
+
+The timing:
+
+- `--rounds` (5) screening rounds.  Each round starts one benchmark
+  process per build (six with the defaults), all at once, in a rotated
+  order, so every build sees the same load.
+- Every comparison is on log CPU: of a case, of a workload (one call of
+  each of its cases, summed, so expensive calls weigh more than
+  microsecond ones), and of the whole suite.  Its change is B's mean over
+  its builds minus A's.
+- The whole suite is compared by a one-sided two-sample t test on the
+  builds' mean log suite CPU.
+- A case or workload is first corrected for each build's shared shift
+  (the median, over all cases, of how far that build is from the case's
+  mean).  Its noise is then the variance of a side's mean: the shifts'
+  spread between builds of one side, the extra per-unit spread between
+  builds (estimated over all cases, or all workloads, together), and the
+  process noise of that unit divided by the rounds.  The one-sided test
+  uses a t distribution with Welch–Satterthwaite degrees of freedom.
+- `--alpha` (0.05) bounds the chance that some unchanged case, workload
+  or the suite is reported slower: 0.4 α goes to the suite, 0.3 α to the
+  workloads and 0.3 α to the cases, each split evenly over its tests
+  (Bonferroni).  On synthetic runs with the measured noise structure the
+  overall false-alarm rate was about 1–2%; the degrees-of-freedom
+  approximation makes these levels approximate, not exact.
+- Every case or workload with screening p below 0.01 is a candidate.
+  Candidate cases, and every case of a candidate workload, are rerun alone
+  in `--confirm-rounds` (10) fresh rounds on the same builds, and the test
+  is repeated with the confirmation's change and process noise (the
+  build noise comes from screening).  A candidate significant there after
+  the correction is a **regression**; one with confirmation p below 0.05
+  but not significant after the correction is **unresolved**; the rest
+  are cleared.  A significant suite is a regression on its own.
 - Every process must exit 0, print a well-formed input, outcome and time
-  for every case and end with `DONE`; every timed call must take the
-  untimed call's path (raise an exception exactly when it did), and one
-  more untimed call after them must give the same outcome.  A
-  missing, partial, malformed or crashed run, a case without a time, a
-  confirmation run whose inputs or outcomes differ from screening's, or
-  a noisy or failed confirmation makes the result inconclusive.
+  for every case, with the calibrated call count, and end with `DONE`;
+  every timed call must take the untimed call's path (raise an exception
+  exactly when it did), and one more untimed call after them must give
+  the same outcome.  A missing, partial, malformed or crashed run, a case
+  without a time, or a confirmation run whose inputs or outcomes differ
+  from screening's makes the result incomplete.
+
+Not slower is not the same as equal.  For the suite and every case and
+workload the report gives the 95% upper bound on its slowdown (B is at
+most that much slower, given this noise) and the slowdown this run would
+detect 9 times in 10 at its corrected level.  An unflagged unit with a
+large detectable slowdown was measured too noisily to say much about it;
+more builds (`--base-builds`, `--head-builds`) shrink the build part of
+the noise, more rounds only the process part.
 
 ## Exit status and report
 
 Exit status bits: 1 behaviour difference (theories, corpus, build
 failures, or benchmark inputs or outcomes differing A vs B); 2 simplifier
-regression; 4 timing incomplete or inconclusive, or harness failure.  0 is
-clean.
+regression; 4 timing incomplete or harness failure.  0 is clean.
+Unresolved candidates are listed in the report but don't set a bit: about
+one in two runs of an unchanged B has one by chance.
 
 `--report` gets:
 
 - `REPORT.md`: verdicts, theory and corpus results, then the timing:
-  flagged workloads and cases with their screening and confirmation
-  ratios per pair, one row per workload (cases, outcome counts, median
-  CPU on A and B, B/A median and per pair), and the cases with the largest
-  and smallest ratios;
-- `timing.json`: every sample, screening and confirmation;
-  `timing-cases.csv`: one line per case (median µs on A and B, ratios,
-  verdict), for charts;
-- `bench/`: each benchmark process's output (inputs, outcomes, times);
+  the measured noise; the suite's verdict with its upper bound and
+  detectable slowdown; regressed and unresolved workloads and cases with
+  their screening and confirmation B/A and p; the median detectable
+  single-case slowdown; one row per workload (cases, outcome counts, CPU
+  on A and B, B/A, p on screening and confirmation, upper bound,
+  detectable slowdown); the cases with the largest and smallest B/A;
+- `timing.json`: every sample (per build and round), the tests and
+  verdicts; `timing-cases.csv`: one line per case (geometric mean µs on
+  A and B, B/A, p, upper bound, detectable slowdown, verdict), for charts;
+- `bench/`: each benchmark process's output and the calibrated counts;
 - `summary.json`, theory and corpus diffs, logs.
 
-Reading a timing row (from the unchanged control below):
-`| heavy/gs | 18 | open 14, proved 4 | 485.4 | 487.9 | 1.004 | 1.028 1.009
-1.004 0.996 1.002 |` means one `gs` call on each of the 18 heavy goals
-(14 left open, 4 proved) adds up to 485.4 ms of CPU on A and 487.9 ms on
-B (medians over pairs), and the pairs disagree on which side is faster:
-not flagged.  A flagged case reads `` `corpus/SIMP_CONV-srw/mod_add`
-**regressed**: screening x1.317 (1.303 1.193 1.317 1.330 1.372);
-confirmation x1.317 (1.329 1.286 ...) ``: slower in every pair of both
-rounds, by a median above 10%.
-
-Checked on develop `fbf76579b5`, by the full entry point, with this
-checker at `16de029`:
-
-- A against itself: exit 0.  One case of 1196 was flagged on screening
-  (x1.114) and cleared on confirmation (x1.020); no workload was
-  flagged; the suite's B/A was 1.003.
-- A against a local commit adding 150 µs of CPU (about 30%) to
-  `SIMP_CONV` on the one corpus term `(x + 10) MOD 5`: exit 2.  That
-  case and its workload, `corpus/SIMP_CONV-srw` (x1.047), were flagged
-  and confirmed as regressions (above); the one other case flagged on
-  screening, a proof replay with one outlying pair (x3.27), was cleared
-  on confirmation.
+## Cost
 
 The suite has about 1,200 cases.  One benchmark process takes about 95 CPU
-seconds, most of it loading and batching; the calls themselves sum to
-about 1.4 s per call round on develop, half of it in the 36 `heavy/gs`
-and `heavy/gvs` calls (rewriting and matching under many assumptions,
-not a decision procedure).  A run builds both sides (about 4000 CPU-s
-each for src/), then runs the benchmark in 10 processes, plus 20 more,
-restricted to the flagged cases, if anything is flagged.
+seconds, most of it loading and the warm-up calls; the timed calls sum to
+about 1.4 s per process on develop, half of it in the 36 `heavy/gs` and
+`heavy/gvs` calls.  A run builds six HOLs (about 4000 CPU-s each for
+src/, skipped for clones reused with `--keep`), then runs one calibration
+process, 30 screening processes and, if anything is a candidate, 60
+confirmation processes restricted to the candidates.

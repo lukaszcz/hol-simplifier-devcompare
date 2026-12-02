@@ -1,5 +1,6 @@
 """Tests for devcompare: python3 -m unittest"""
 
+import math
 import random
 import tempfile
 import threading
@@ -10,9 +11,10 @@ from pathlib import Path
 from unittest import mock
 
 import devcompare
-from devcompare import (BenchRun, classify_dump, compare_timings,
+from devcompare import (BenchRun, classify_dump, confirm_timings,
                         parse_bench, parity, path_changes, run_problems,
-                        timing_outcome, timing_samples, to_confirm, verdicts)
+                        screen_timings, t_sf, timing_outcome, to_confirm,
+                        verdicts)
 
 KEY = "src/marker/marker"
 DATA = Path(__file__).resolve().parent / "testdata"
@@ -76,91 +78,79 @@ CT, WT = 0.10, 0.03          # devcompare's default thresholds
 IDS = [f"{w}/thy.t{i}" for w in ("conv/std_ss", "asm/gvs", "heavy/fs")
        for i in range(40)]
 SLOW = "asm/gvs/thy.t7"
+LABELS = ["A1", "A2", "A3", "A4", "B1", "B2"]
 
 
-def samples(pairs, slow=None, factor=1.0, noise=0.03, seed=1):
-    """Per-pair (A, B) per-call seconds for IDS: each case has its own
-    base cost, each sample its own noise; `slow` is `factor` slower on B."""
+def build_costs(seed, slow=(), factor=1.0, build_sd=0.01):
+    """Per-call seconds of each case in each build: a base cost per case,
+    a shift per build shared by all its cases, a smaller one per build and
+    case; the cases in `slow` are `factor` slower in B builds."""
     rng = random.Random(seed)
     base = {c: rng.uniform(1e-4, 5e-2) for c in IDS}
-
-    def one(side):
-        return {c: base[c] * rng.uniform(1 - noise, 1 + noise) *
-                (factor if side == "B" and c == slow else 1.0)
-                for c in IDS}
-    return [(one("A"), one("B")) for _ in range(pairs)]
+    shift = {l: rng.gauss(0, build_sd) for l in LABELS}
+    return {l: {c: base[c] * math.exp(shift[l] + rng.gauss(0, build_sd / 3))
+                * (factor if l[0] == "B" and c in slow else 1.0)
+                for c in IDS} for l in LABELS}
 
 
-def judge(slow=None, factor=1.0, noise=0.03, seed=1, confirm_noise=None):
-    """Screen in 5 pairs, confirm what's flagged in 10 fresh pairs."""
-    screen = compare_timings(samples(5, slow, factor, noise, seed), CT, WT)
-    ids = to_confirm(screen)
+def rounds(costs, n, seed, ids=IDS, noise=0.02):
+    """n rounds of one process per build: a load factor per round, a
+    shift per process, noise per sample."""
+    rng = random.Random(seed)
+    runs = []
+    for i in range(1, n + 1):
+        load = math.exp(rng.gauss(0, 0.05))
+        for l in LABELS:
+            proc = load * math.exp(rng.gauss(0, 0.005))
+            runs.append((l, i, BenchRun(exit=0, complete=True, seconds={
+                c: costs[l][c] * proc * math.exp(rng.gauss(0, noise))
+                for c in ids})))
+    return runs
+
+
+def check(costs, seed=1, noise=0.02):
+    """Screen in 5 rounds, confirm the candidates in 10 fresh rounds."""
+    screen = screen_timings(rounds(costs, 5, seed, noise=noise), IDS)
+    rerun, wls = to_confirm(screen)
     confirm = None
-    if ids:
-        n = noise if confirm_noise is None else confirm_noise
-        confirm = compare_timings(
-            [({c: a[c] for c in ids}, {c: b[c] for c in ids})
-             for a, b in samples(10, slow, factor, n, seed + 1)], CT, WT)
-    v = verdicts(screen, confirm, CT, WT)
-    return screen, v, timing_outcome({"problems": [], "verdicts": v})
+    if rerun:
+        confirm = confirm_timings(
+            rounds(costs, 10, seed + 1000, rerun, noise=noise), rerun, wls,
+            screen["noise"])
+    v = verdicts(screen, confirm, 0.05)
+    return v, timing_outcome({"problems": [], "verdicts": v})
 
 
 class SimplifierTiming(unittest.TestCase):
-    def test_one_slower_case_among_unchanged_ones_is_a_regression(self):
-        screen, v, outcome = judge(slow=SLOW, factor=1.25)
-        self.assertEqual(v["cases"], {SLOW: "regressed"})
-        self.assertFalse(screen["workloads"]["asm/gvs"]["flagged"])
+    def test_t_distribution_tail(self):
+        for t, df, p in ((2.132, 4, 0.05), (3.579, 19, 0.001), (0, 7, 0.5),
+                         (-2.132, 4, 0.95)):
+            self.assertAlmostEqual(t_sf(t, df), p, places=4)
+
+    def test_unchanged_builds_rarely_fail_despite_build_shifts(self):
+        # alpha = 0.05 bounds how often an unchanged B is reported slower.
+        failed = [seed for seed in range(100)
+                  if check(build_costs(seed, build_sd=0.01), seed)[1][0]]
+        self.assertLessEqual(len(failed), 5, failed)
+
+    def test_one_case_slower_by_less_than_ten_percent_is_a_regression(self):
+        v, outcome = check(build_costs(1, {SLOW}, 1.07))
+        self.assertEqual(v, {"suite": {}, "workloads": {},
+                             "cases": {SLOW: "regressed"}})
         self.assertEqual(outcome, (True, False))
 
-    def test_unchanged_calls_with_noise_pass(self):
-        for seed in range(20):
-            _, v, outcome = judge(noise=0.05, seed=seed)
-            self.assertEqual(outcome, (False, False), (seed, v))
+    def test_slowdown_spread_over_a_workload_is_a_regression(self):
+        heavy = {c for c in IDS if c.startswith("heavy/")}
+        v, _ = check(build_costs(2, heavy, 1.04, build_sd=0.004))
+        self.assertEqual(v["workloads"].get("heavy/fs"), "regressed")
 
-    def test_slowdown_below_threshold_is_not_flagged(self):
-        _, v, outcome = judge(slow=SLOW, factor=1.05)
-        self.assertEqual(v["cases"], {})
-        self.assertEqual(outcome, (False, False))
-
-    def test_workload_wide_slowdown_is_a_workload_regression(self):
-        rng = random.Random(3)
-        pairs = [(a, {c: t * (1.05 if c.startswith("heavy/") else 1) *
-                      rng.uniform(0.995, 1.005) for c, t in a.items()})
-                 for a, _ in samples(5, noise=0.005)]
-        screen = compare_timings(pairs, CT, WT)
-        self.assertTrue(screen["workloads"]["heavy/fs"]["flagged"])
-        self.assertFalse(any(r["flagged"]
-                             for r in screen["cases"].values()))
-        self.assertEqual(to_confirm(screen),
-                         sorted(c for c in IDS if c.startswith("heavy/")))
-
-    def test_flagged_case_that_is_unchanged_on_confirmation_clears(self):
-        screen = compare_timings(samples(5, SLOW, 1.25), CT, WT)
-        confirm = compare_timings(samples(10), CT, WT)
-        v = verdicts(screen, confirm, CT, WT)
-        self.assertEqual(v["cases"], {SLOW: "cleared"})
-        self.assertEqual(timing_outcome({"problems": [], "verdicts": v}),
-                         (False, False))
-
-    def test_confirmation_slower_only_at_the_median_is_inconclusive(self):
-        screen = compare_timings(samples(5, SLOW, 1.25), CT, WT)
-        confirm_pairs = samples(10, SLOW, 1.25)
-        a, b = confirm_pairs[0]
-        confirm_pairs[0] = (a, dict(b, **{SLOW: a[SLOW] * 0.9}))
-        v = verdicts(screen, compare_timings(confirm_pairs, CT, WT), CT, WT)
-        self.assertEqual(v["cases"], {SLOW: "noisy"})
-        self.assertEqual(timing_outcome({"problems": [], "verdicts": v}),
-                         (False, True))
-
-    def test_failed_confirmation_is_inconclusive(self):
-        screen = compare_timings(samples(5, SLOW, 1.25), CT, WT)
-        v = verdicts(screen, None, CT, WT)
-        self.assertEqual(v["cases"], {SLOW: "unconfirmed"})
-        self.assertEqual(timing_outcome({"problems": [], "verdicts": v}),
-                         (False, True))
+    def test_run_wide_speedup_leaves_an_unchanged_case_unflagged(self):
+        faster = set(IDS) - {SLOW}
+        v, outcome = check(build_costs(3, faster, 0.95))
+        self.assertEqual(outcome, (False, False), v)
 
     def test_problems_make_timing_inconclusive(self):
-        self.assertEqual(timing_outcome({"problems": ["A pair 1: x"]}),
+        self.assertEqual(timing_outcome({"problems": ["A1 round 1: x"]}),
                          (False, True))
 
 
@@ -190,16 +180,16 @@ class BenchRuns(unittest.TestCase):
         self.assertTrue(r.complete)
         self.assertEqual(r.seconds, {"conv/std_ss/list.A": 0.004,
                                      "asm/gvs/list.B": 0.5})
-        self.assertEqual(run_problems([("A", 1, r)], self.EXPECTED), [])
+        self.assertEqual(run_problems([("A1", 1, r)], self.EXPECTED), [])
 
     def test_crashed_process_is_a_problem(self):
         r = run(BENCH_OUT.split("BEGIN asm")[0] + "BEGIN asm/gvs/list.B\n",
                 exit=1)
         self.assertFalse(r.complete)
-        problems = run_problems([("B", 2, r)], self.EXPECTED)
-        self.assertIn("B pair 2: incomplete (exit 1, last case begun "
+        problems = run_problems([("B1", 2, r)], self.EXPECTED)
+        self.assertIn("B1 round 2: incomplete (exit 1, last case begun "
                       "asm/gvs/list.B)", problems)
-        self.assertIn("B pair 2: 1 cases without a time, e.g. asm/gvs/list.B",
+        self.assertIn("B1 round 2: 1 cases without a time, e.g. asm/gvs/list.B",
                       problems)
 
     def test_missing_done_is_incomplete_even_with_exit_0(self):
@@ -209,9 +199,9 @@ class BenchRuns(unittest.TestCase):
         self.assertFalse(run(BENCH_OUT.replace("DONE 2", "DONE 3")).complete)
 
     def test_missing_case_is_a_problem(self):
-        problems = run_problems([("A", 1, run())],
+        problems = run_problems([("A1", 1, run())],
                                 self.EXPECTED + ["goal/simp/list.C"])
-        self.assertEqual(problems, ["A pair 1: 1 cases without a time, e.g. "
+        self.assertEqual(problems, ["A1 round 1: 1 cases without a time, e.g. "
                                     "goal/simp/list.C"])
 
     def test_outcome_parity(self):
@@ -253,7 +243,7 @@ class BenchRuns(unittest.TestCase):
                                   "\nTIME asm/gvs/list.B 1"))
         self.assertFalse(r.complete)
         self.assertTrue(any("malformed line" in p for p in
-                            run_problems([("A", 1, r)], self.EXPECTED)))
+                            run_problems([("A1", 1, r)], self.EXPECTED)))
 
     def test_non_positive_or_infinite_time_is_malformed(self):
         for bad in ("TIME asm/gvs/list.B -1 -0.5", "TIME asm/gvs/list.B 1 inf",
@@ -273,26 +263,25 @@ class BenchRuns(unittest.TestCase):
         r = run(BENCH_OUT.replace("OUT asm/gvs/list.B GOALS 0  THM |- p\n",
                                   ""))
         self.assertFalse(r.complete)
-        self.assertIn("A pair 1: 1 timed cases without IN, OUT or AFTER, "
+        self.assertIn("A1 round 1: 1 timed cases without IN, OUT or AFTER, "
                       "e.g. asm/gvs/list.B",
-                      run_problems([("A", 1, r)], self.EXPECTED))
+                      run_problems([("A1", 1, r)], self.EXPECTED))
 
     def test_timed_calls_on_another_path_are_a_problem(self):
         r = run(BENCH_OUT.replace("TIME asm/gvs/list.B 1 0.5",
                                   "PATH asm/gvs/list.B").replace("DONE 2",
                                                                  "DONE 1"))
         self.assertFalse(r.complete)
-        self.assertIn("A pair 1: timed calls of asm/gvs/list.B took another "
+        self.assertIn("A1 round 1: timed calls of asm/gvs/list.B took another "
                       "path than the untimed call",
-                      run_problems([("A", 1, r)], ["conv/std_ss/list.A"]))
+                      run_problems([("A1", 1, r)], ["conv/std_ss/list.A"]))
 
     def test_cases_failing_parity_are_left_out_of_the_timing(self):
         b = run(BENCH_OUT.replace("GOALS 0  THM |- p", "GOALS 1 x"))
-        runs = [("A", 1, run()), ("B", 1, b)]
-        excluded = {c for v in parity(runs).values() for c in v}
-        (a1, b1), = timing_samples(runs, excluded)
-        self.assertEqual(set(a1), {"conv/std_ss/list.A"})
-        self.assertEqual(set(b1), {"conv/std_ss/list.A"})
+        t = measure([(l, i, b if l[0] == "B" else run())
+                     for i in range(1, 4) for l in LABELS])
+        self.assertEqual(t["excluded"], ["asm/gvs/list.B"])
+        self.assertEqual(list(t["screen"]["cases"]), ["conv/std_ss/list.A"])
 
     def test_confirmation_outcome_change_is_found(self):
         changed = run(BENCH_OUT.replace("THM |- p", "THM |- q"))
@@ -305,14 +294,8 @@ class BenchRuns(unittest.TestCase):
         b = run(BENCH_OUT.replace("IN conv/std_ss/list.A t1",
                                   "IN conv/std_ss/list.A t2")
                 .replace("IN asm/gvs/list.B g1", "IN asm/gvs/list.B g2"))
-        runs = [(s, i, run() if s == "A" else b)
-                for i in range(1, 4) for s in "AB"]
-        args = Namespace(pairs=3, confirm_pairs=6, case_threshold=CT,
-                         workload_threshold=WT)
-        with tempfile.TemporaryDirectory() as d, \
-                mock.patch.object(devcompare, "bench_pairs",
-                                  lambda *a: runs):
-            t = devcompare.measure_simplifier({}, Path(d), args)
+        t = measure([(l, i, run() if l[0] == "A" else b)
+                     for i in range(1, 4) for l in LABELS])
         self.assertEqual(t["problems"], ["no case left to time: all 2 "
                                          "cases differ between runs"])
         self.assertEqual(timing_outcome(t), (False, True))
@@ -323,37 +306,64 @@ class BenchRuns(unittest.TestCase):
             "OUT proof/list.C GOALS 1 x THM |- c\n"
             "TIME proof/list.C 1 0.5\nAFTER proof/list.C GOALS 1 x THM |- c\n"
             "DONE 3\n")
-        runs = [(s, i, run(text)) for i in range(1, 4) for s in "AB"]
-        args = Namespace(pairs=3, confirm_pairs=6, case_threshold=CT,
-                         workload_threshold=WT)
-        with tempfile.TemporaryDirectory() as d, \
-                mock.patch.object(devcompare, "bench_pairs",
-                                  lambda *a: runs):
-            t = devcompare.measure_simplifier({}, Path(d), args)
+        t = measure([(l, i, run(text)) for i in range(1, 4) for l in LABELS],
+                    calibration=run(text))
         self.assertEqual(t["unproved_replays"], ["proof/list.C"])
         self.assertEqual(t["problems"], [])
 
+    def test_calls_other_than_the_calibrated_count_are_a_problem(self):
+        other = run(BENCH_OUT.replace("list.A 8 0.032", "list.A 16 0.064"))
+        t = measure([(l, i, other if l == "B2" else run())
+                     for i in range(1, 4) for l in LABELS])
+        self.assertIn("B2 round 1: 1 cases not timed over the calibrated "
+                      "number of calls, e.g. conv/std_ss/list.A",
+                      t["problems"])
 
-class PairScheduling(unittest.TestCase):
-    def test_processes_of_a_pair_start_together(self):
-        starts, lock = {}, threading.Lock()
+    def test_failed_calibration_is_inconclusive(self):
+        t = measure([], calibration=run(exit=1))
+        self.assertEqual(t["problems"], ["calibration: A1 round 0: "
+                                         "incomplete (exit 1, last case "
+                                         "begun asm/gvs/list.B)"])
+        self.assertEqual(timing_outcome(t), (False, True))
 
-        def fake_run_bench(clone, side, outfile, only, args):
+
+def measure(runs, calibration=None):
+    """measure_simplifier with these screening runs (and no confirmation)."""
+    cal = calibration or run()
+    args = Namespace(rounds=3, confirm_rounds=3, alpha=0.05)
+    with tempfile.TemporaryDirectory() as d, \
+            mock.patch.object(devcompare, "run_bench", lambda *a: cal), \
+            mock.patch.object(devcompare, "bench_rounds",
+                              lambda *a: runs if a[3] is None else []):
+        return devcompare.measure_simplifier({"A1": None}, Path(d), args)
+
+
+class RoundScheduling(unittest.TestCase):
+    def test_processes_of_a_round_start_together_one_round_at_a_time(self):
+        starts, ends, lock = {}, {}, threading.Lock()
+
+        def fake_run_bench(clone, outfile, only, counts, args):
             with lock:
                 starts[outfile.stem] = time.monotonic()
-            time.sleep(0.05 if side == "A" else 0.15)
+            time.sleep(0.05 if clone == "A1" else 0.15)
+            ends[outfile.stem] = time.monotonic()
             return run()
 
         with tempfile.TemporaryDirectory() as d, \
                 mock.patch.object(devcompare, "run_bench", fake_run_bench):
-            runs = devcompare.bench_pairs({"A": None, "B": None}, 4, Path(d),
-                                          None, Namespace(jobs=3))
-        self.assertEqual(len(runs), 8)
-        for i in range(1, 5):
-            self.assertLess(abs(starts[f"A{i}"] - starts[f"B{i}"]), 0.04)
-        # --jobs 3 runs one pair at a time: pair i+1 starts after pair i.
-        for i in range(1, 4):
-            self.assertGreater(starts[f"A{i + 1}"], starts[f"B{i}"] + 0.1)
+            runs = devcompare.bench_rounds({l: l for l in ("A1", "A2", "B1")},
+                                           3, Path(d), None, None,
+                                           Namespace())
+        self.assertEqual([(l, i) for l, i, _ in runs],
+                         [(l, i) for l in ("A1", "A2", "B1")
+                          for i in (1, 2, 3)])
+        for i in (1, 2, 3):
+            t = [starts[f"{l}-{i}"] for l in ("A1", "A2", "B1")]
+            self.assertLess(max(t) - min(t), 0.04)
+        for i in (1, 2):
+            self.assertGreaterEqual(
+                starts[f"A1-{i + 1}"],
+                max(ends[f"{l}-{i}"] for l in ("A1", "A2", "B1")))
 
 
 if __name__ == "__main__":

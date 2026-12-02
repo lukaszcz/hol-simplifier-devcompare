@@ -31,8 +31,10 @@
      DONE <cases>           after the last case
 
    Environment: DEVCMP_BENCH_ONLY names a file of case IDs (one per line) to
-   run alone, in suite order; DEVCMP_BENCH_TARGET_MS is the batch target
-   (default 25). *)
+   run alone, in suite order; DEVCMP_BENCH_COUNTS names a file of
+   "<id> <n>" lines, and each case then times exactly its n calls (so that
+   every process times the same batches); without it, n doubles until a
+   batch takes DEVCMP_BENCH_TARGET_MS (default 25). *)
 
 val _ = List.app load ["rich_listTheory", "finite_mapTheory",
                        "sortingTheory", "pred_setSimps"];
@@ -437,14 +439,31 @@ fun repeat 0 _ _ = true
   | repeat n call raised =
     let val same = call () = raised
     in repeat (n - 1) call raised andalso same end
-fun batch call raised =
-  let
-    fun go n = let val t0 = cpu ()
-                   val same = repeat n call raised
-                   val t = cpu () - t0
-               in if t >= target orelse not same then (n, t, same)
-                  else go (2 * n) end
-  in go 1 end
+fun timed n call raised =
+  let val t0 = cpu ()
+      val same = repeat n call raised
+  in (n, cpu () - t0, same) end
+val counts =
+  case OS.Process.getEnv "DEVCMP_BENCH_COUNTS" of
+      NONE => NONE
+    | SOME file =>
+      SOME (map (fn l => case String.tokens Char.isSpace l of
+                             [id, n] => (id, valOf (Int.fromString n))
+                           | _ => raise Fail ("bench: bad count line " ^ l))
+                (List.filter (fn s => s <> "")
+                   (String.tokens (fn c => c = #"\n")
+                      (TextIO.inputAll (TextIO.openIn file)))))
+fun batch id call raised =
+  case counts of
+      SOME cs =>
+      (case List.find (fn (i, _) => i = id) cs of
+           SOME (_, n) => timed n call raised
+         | NONE => raise Fail ("bench: no call count for " ^ id))
+    | NONE =>
+      let fun go n = let val r as (_, t, same) = timed n call raised
+                     in if t >= target orelse not same then r
+                        else go (2 * n) end
+      in go 1 end
 
 val _ = PolyML.fullGC ()
 val _ = List.app
@@ -454,7 +473,7 @@ val _ = List.app
                let val outcome = run ()
                    val raised = String.isPrefix "EXN " outcome
                    val _ = out ("OUT " ^ id ^ " " ^ one_line outcome)
-                   val (n, t, same) = batch call raised
+                   val (n, t, same) = batch id call raised
                in if same then
                     out ("TIME " ^ id ^ " " ^ Int.toString n ^ " " ^
                          Real.fmt (StringCvt.FIX (SOME 6)) t)

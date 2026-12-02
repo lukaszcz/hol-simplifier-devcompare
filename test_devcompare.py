@@ -127,6 +127,13 @@ def check(costs, seed=1, noise=0.02):
 
 
 class SimplifierTiming(unittest.TestCase):
+    def test_anchors_use_distinct_inputs_when_possible(self):
+        screen = {"members": {"a": ["a/x", "a/y"], "b": ["b/x"]}}
+        self.assertEqual(anchors(screen, {"a/x": 9, "a/y": 1, "b/x": 1}),
+                         ["a/y", "b/x"])
+        self.assertEqual(anchors(screen, {"a/x": 9, "a/y": 10, "b/x": 1}),
+                         ["a/y", "b/x"])
+
     def test_t_distribution_tail(self):
         for t, df, p in ((2.132, 4, 0.05), (3.579, 19, 0.001), (0, 7, 0.5),
                          (-2.132, 4, 0.95)):
@@ -259,6 +266,19 @@ class BenchRuns(unittest.TestCase):
         self.assertFalse(r.complete)
         self.assertTrue(any("malformed line" in p for p in
                             run_problems([("A1", 1, r)], self.EXPECTED)))
+
+    def test_record_without_payload_is_malformed(self):
+        for line in ("OUT asm/gvs/list.B GOALS 0  THM |- p",
+                     "AFTER asm/gvs/list.B GOALS 0  THM |- p",
+                     "IN asm/gvs/list.B g1"):
+            r = run(BENCH_OUT.replace(line, line.split(" ")[0] +
+                                      " asm/gvs/list.B"))
+            self.assertFalse(r.complete, line)
+            self.assertTrue(any("malformed line" in e for e in r.errors), line)
+
+    def test_duplicate_case_id_is_incomplete(self):
+        r = run(BENCH_OUT.replace("asm/gvs/list.B", "conv/std_ss/list.A"))
+        self.assertFalse(r.complete)
 
     def test_non_positive_or_infinite_time_is_malformed(self):
         for bad in ("TIME asm/gvs/list.B -1 -0.5", "TIME asm/gvs/list.B 1 inf",

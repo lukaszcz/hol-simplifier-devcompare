@@ -152,7 +152,7 @@ The timing:
   confirmation process noise, at the same corrected level as above.
   Significant there is a **regression**; significant when corrected only
   for the units rerun at its level, but not for all, is **unresolved**;
-  the rest are cleared.  A significant suite is a regression on its own.
+  the rest are not flagged (see their upper bounds).  A significant suite is a regression on its own.
 - Every process must exit 0, print a well-formed input, outcome and time
   for every case, with the calibrated call count, and end with `DONE`;
   every timed call must take the untimed call's path (raise an exception

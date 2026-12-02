@@ -201,9 +201,10 @@ def plan_builds(args, sha: dict[str, str], seqfile: Path
     return plan
 
 
-def build_side(args, label, sha, dest, seqfile, logs):
+def build_side(args, label, sha, dest, seqfile, logs, new):
     git(args.work, "clone", "-q", "--shared", "--no-checkout",
         str(args.main_repo), str(dest))
+    new.append(dest)
     git(dest, "checkout", "-q", "--detach", sha)
     with open(dest / "tools" / "smart-configure.sml") as conf:
         rc, _ = run(["poly"], dest, logs / f"{label}-configure.log",
@@ -376,13 +377,19 @@ def parse_bench(text: str, exit: int) -> BenchRun:
             if tag == "BEGIN":
                 r.last_begun = rest
             elif tag == "IN":
-                cid, _, val = rest.partition(" ")
+                cid, sep, val = rest.partition(" ")
+                if not (cid and sep and val):
+                    raise ValueError(line)
                 r.inputs[cid] = normalise(val)
             elif tag == "OUT":
-                cid, _, val = rest.partition(" ")
+                cid, sep, val = rest.partition(" ")
+                if not (cid and sep and val):
+                    raise ValueError(line)
                 r.outcomes[cid] = normalise(val)
             elif tag == "AFTER":
-                cid, _, val = rest.partition(" ")
+                cid, sep, val = rest.partition(" ")
+                if not (cid and sep and val):
+                    raise ValueError(line)
                 r.after[cid] = normalise(val)
             elif tag == "TIME":
                 cid, n, cpu = rest.split(" ")
@@ -734,17 +741,29 @@ def screen_timings(runs: list[Run], ids: list[str]) -> dict:
 
 
 def anchors(screen: dict, counts: dict[str, int]) -> list[str]:
-    """One fast case per workload (the most calls per timed batch), each on
-    another input where possible, rerun with the candidates so that
-    confirmation also measures each build's shift."""
-    out, used = [], set()
-    for w, cs in sorted(screen["members"].items()):
-        order = sorted(cs, key=lambda c: (-counts[c], c))
-        pick = next((c for c in order if c.rsplit("/", 1)[-1] not in used),
-                    order[0])
-        used.add(pick.rsplit("/", 1)[-1])
-        out.append(pick)
-    return sorted(out)
+    """One fast case per workload (the most calls per timed batch), on
+    distinct inputs whenever such a choice exists, rerun with the
+    candidates so that confirmation also measures each build's shift."""
+    order = {w: sorted(cs, key=lambda c: (-counts[c], c))
+             for w, cs in sorted(screen["members"].items())}
+    owner: dict[str, str] = {}
+    pick: dict[str, str] = {}
+
+    def place(w: str, seen: set[str]) -> bool:
+        for c in order[w]:
+            inp = c.rsplit("/", 1)[-1]
+            if inp in seen:
+                continue
+            seen.add(inp)
+            if inp not in owner or place(owner[inp], seen):
+                owner[inp], pick[w] = w, c
+                return True
+        return False
+
+    for w in order:
+        if not place(w, set()):
+            pick[w] = order[w][0]
+    return sorted(pick.values())
 
 
 def candidate(t: dict) -> bool:
@@ -1066,10 +1085,11 @@ def main():
     new: list[Path] = []
     try:
         plan = plan_builds(args, sha, seqfile)
-        new = [d for _, _, d, reused in plan if not reused]
-        log(f"building {len(new)} of {len(plan)} clones")
+        log(f"building {sum(not r for *_, r in plan)} of {len(plan)} "
+            "clones")
         with cf.ThreadPoolExecutor(2) as ex:
-            built = {l: ex.submit(build_side, args, l, s, d, seqfile, logs)
+            built = {l: ex.submit(build_side, args, l, s, d, seqfile, logs,
+                                  new)
                      for l, s, d, reused in plan if not reused}
             builds = [built[l].result() if l in built else
                       {"side": l, "dir": str(d), "exit": 0, "wall": 0.0,

@@ -397,16 +397,6 @@ val _ = List.app (fn (tn, mk) =>
 val all_cases = rev (!cases)
 fun case_id (Case {id, ...}) = id
 
-val _ = let
-          val sorted = Listsort.sort String.compare (map case_id all_cases)
-          fun dup (a :: (rest as b :: _)) = if a = b then SOME a else dup rest
-            | dup _ = NONE
-        in
-          case dup sorted of
-              SOME d => raise Fail ("bench: duplicate case ID " ^ d)
-            | NONE => ()
-        end
-
 val selected =
   case OS.Process.getEnv "DEVCMP_BENCH_ONLY" of
       NONE => all_cases

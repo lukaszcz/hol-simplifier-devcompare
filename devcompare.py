@@ -159,9 +159,12 @@ def build_marker(sha: str, seqfile: Path) -> str:
 def reusable(d: Path) -> bool:
     """A finished clone of its own (not a symlink, nor a directory of an
     enclosing repository), at the commit its marker names, with no
-    tracked file changed."""
+    tracked file changed and an executable bin/hol."""
     m = d / MARKER
     if d.is_symlink() or m.is_symlink() or not m.is_file():
+        return False
+    hol = d / "bin" / "hol"
+    if not hol.is_file() or not os.access(hol, os.X_OK):
         return False
     try:
         return (Path(git(d, "rev-parse", "--show-toplevel")) == d.resolve()
@@ -1145,6 +1148,8 @@ def main():
     args.work = (args.work or repo / ".agent-files" / "devcompare-work")
     args.work = args.work.resolve()
     report = args.report.resolve()
+    report_seq = report / "build-sequence"
+    seqfile = args.seq.resolve() if args.seq else report_seq
     logs = report / "logs"
     for d in (args.work, report):
         d.mkdir(parents=True, exist_ok=True)
@@ -1155,11 +1160,10 @@ def main():
     for f in ("summary.json", "timing.json", "timing-cases.csv", "REPORT.md",
               "corpus.diff", "corpus-A.out", "corpus-B.out"):
         (report / f).unlink(missing_ok=True)
-    if args.seq:
-        seqfile = args.seq.resolve()
-    else:
-        seqfile = report / "build-sequence"
+    if args.seq is None:
         seqfile.write_text(SRC_SEQUENCE)
+    elif seqfile != report_seq.resolve():
+        report_seq.unlink(missing_ok=True)
     log(f"A = {sha['A']}  B = {sha['B']}  -j{args.jobs} per build")
 
     summary = {"A": sha["A"], "B": sha["B"], "jobs": args.jobs,

@@ -378,6 +378,8 @@ def parse_bench(text: str, exit: int) -> BenchRun:
     for line in text.splitlines():
         tag, _, rest = line.partition(" ")
         try:
+            if done is not None:
+                raise ValueError(line)
             if tag == "BEGIN":
                 r.last_begun = rest
             elif tag == "IN":
@@ -481,21 +483,23 @@ def parity(runs: list[Run]) -> dict:
     case whose outcome varies between the A builds' runs is
     nondeterministic; otherwise every B run must give A's outcome."""
     nondet, differing, inputs = [], [], []
-    for c in sorted({c for _, _, r in runs for c in r.outcomes}):
-        have = [(label[0], r) for label, _, r in runs if c in r.outcomes]
-        a = [r for side, r in have if side == "A"]
-        if not a:
-            continue
-        ref = a[0]
-        if any(r.inputs.get(c) != ref.inputs.get(c) for _, r in have):
+    for c in sorted({c for _, _, r in runs for c in r.inputs}):
+        ins = [r.inputs[c] for _, _, r in runs if c in r.inputs]
+        outs = [(label[0], r.outcomes[c]) for label, _, r in runs
+                if c in r.outcomes]
+        a = [o for side, o in outs if side == "A"]
+        if len(set(ins)) > 1:
             inputs.append(c)
-        elif any(r.outcomes[c] != ref.outcomes[c] for r in a):
+        elif len(set(a)) > 1:
             nondet.append(c)
-        elif any(r.outcomes[c] != ref.outcomes[c]
-                 for side, r in have if side == "B"):
+        elif a and any(o != a[0] for side, o in outs if side == "B"):
             differing.append(c)
     return {"input_differs": inputs, "outcome_differs": differing,
             "nondeterministic": nondet}
+
+
+def parity_cases(par: dict) -> frozenset[str]:
+    return frozenset(c for v in par.values() for c in v)
 
 
 def path_changes(runs: list[Run], reference: BenchRun) -> list[str]:
@@ -982,7 +986,7 @@ def measure_simplifier(builds: dict[str, Path], report: Path, args) -> dict:
         return result
     # A case whose input or outcome differs between runs times different
     # computations: it is reported by parity and kept out of the timing.
-    excluded = frozenset(c for v in result["parity"].values() for c in v)
+    excluded = parity_cases(result["parity"])
     result["excluded"] = sorted(excluded)
     ids = [c for c in expected if c not in excluded]
     if not ids:
@@ -1014,6 +1018,18 @@ def measure_simplifier(builds: dict[str, Path], report: Path, args) -> dict:
             confirm = confirm_timings(cruns, cands, wls, screen["noise"],
                                       anch, runs)
         result["parity"] = parity(runs + [("A1", 0, cal)] + cruns)
+        late = parity_cases(result["parity"]) - excluded
+        if late:
+            # Screening's tests included these cases; redo them without.
+            confirm = None
+            result["excluded"] = sorted(excluded | late)
+            ids = [c for c in ids if c not in late]
+            if not ids:
+                del result["screen"]
+                problems.append(f"no case left to time: all "
+                                f"{len(expected)} cases differ between runs")
+                return result
+            screen = result["screen"] = screen_timings(runs, ids)
     result["confirm"] = confirm
     result["verdicts"] = verdicts(screen, confirm, args.alpha)
     v = result["verdicts"]
@@ -1074,8 +1090,9 @@ def main():
         if not 0 < getattr(args, name) < math.inf:
             ap.error(f"--{name.replace('_', '-')} must be positive and "
                      f"finite, got {getattr(args, name)}")
-    if not 0 < args.alpha < 1:
-        ap.error(f"--alpha must be between 0 and 1, got {args.alpha}")
+    if not 1e-9 <= args.alpha < 1:
+        ap.error(f"--alpha must be at least 1e-9 and below 1, got "
+                 f"{args.alpha}")
 
     repo = Path(git(args.repo, "rev-parse", "--show-toplevel"))
     args.main_repo = Path(git(repo, "rev-parse", "--path-format=absolute",

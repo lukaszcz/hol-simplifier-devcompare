@@ -149,11 +149,12 @@ class SimplifierTiming(unittest.TestCase):
                                    "B2": [math.log(0.002)] * 5})
         self.assertEqual((t["se"], t["p"]), (None, 1.0))
 
-    def test_infinite_bench_timeout_is_rejected(self):
-        with mock.patch("sys.argv", ["devcompare", "--report", "r",
-                                     "--bench-timeout", "inf"]), \
-                mock.patch("sys.stderr"), self.assertRaises(SystemExit):
-            devcompare.main()
+    def test_unusable_numeric_options_are_rejected(self):
+        for opt, val in (("--bench-timeout", "inf"), ("--alpha", "5e-324")):
+            with mock.patch("sys.argv", ["devcompare", "--report", "r",
+                                         opt, val]), \
+                    mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+                devcompare.main()
 
     def test_tiny_alpha_gives_an_unbounded_detectable_slowdown(self):
         s = devcompare.sensitivity({"ratio": 1.0, "se": 0.05, "df": 1}, 1e-12)
@@ -311,6 +312,13 @@ class BenchRuns(unittest.TestCase):
             self.assertFalse(r.complete, bad)
             self.assertTrue(any("malformed line" in e for e in r.errors), bad)
 
+    def test_record_after_done_is_malformed(self):
+        for extra in ("DONE 2", "BEGIN x/y"):
+            r = run(BENCH_OUT + extra + "\n")
+            self.assertFalse(r.complete, extra)
+            self.assertTrue(any("malformed line" in e for e in r.errors),
+                            extra)
+
     def test_repeated_record_is_malformed(self):
         for line in ("OUT asm/gvs/list.B GOALS 0  THM |- p",
                      "AFTER asm/gvs/list.B GOALS 0  THM |- p",
@@ -428,6 +436,33 @@ class BenchRuns(unittest.TestCase):
                      for i in range(1, 4) for l in LABELS],
                     confirmation=[("B1", 1, b)])
         self.assertEqual(t["parity"]["outcome_differs"], ["asm/gvs/list.B"])
+
+    def test_changed_input_before_a_crash_is_a_behaviour_difference(self):
+        b = run(BENCH_OUT.replace("IN asm/gvs/list.B g1", "IN asm/gvs/list.B g2")
+                .split("OUT asm/gvs/list.B")[0], exit=1)
+        t = measure([(l, i, b if l[0] == "B" else run())
+                     for i in range(1, 4) for l in LABELS])
+        self.assertEqual(t["parity"]["input_differs"], ["asm/gvs/list.B"])
+
+    def test_case_differing_in_confirmation_leaves_the_screening_tests(self):
+        rng = random.Random(1)
+
+        def timed(factor_b):
+            j = lambda: math.exp(rng.gauss(0, 0.01))
+            return run(BENCH_OUT
+                       .replace("list.A 8 0.032", f"list.A 8 {0.032 * j()}")
+                       .replace("list.B 1 0.5",
+                                f"list.B 1 {0.5 * factor_b * j()}"))
+
+        b = run(BENCH_OUT.replace("GOALS 0  THM |- p", "GOALS 1 x"))
+        t = measure([(l, i, timed(3.0 if l[0] == "B" else 1.0))
+                     for i in range(1, 4) for l in LABELS],
+                    confirmation=[(l, i, b if l[0] == "B" else run())
+                                  for i in range(1, 4) for l in LABELS])
+        self.assertEqual(t["excluded"], ["asm/gvs/list.B"])
+        self.assertEqual(sorted(t["screen"]["cases"]),
+                         ["conv/std_ss/list.A"])
+        self.assertNotIn("*", t["verdicts"]["suite"])
 
     def test_hol_that_cannot_start_is_an_incomplete_run(self):
         with tempfile.TemporaryDirectory() as d:
